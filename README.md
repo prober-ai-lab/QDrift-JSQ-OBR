@@ -71,9 +71,16 @@ with a SparseGPT mask and GPTQ on the late half:
 | LLaMA-2-7B | W4A4KV4, pairwise 4:8 (exact mask) | 18.63 | **16.33** (−12.3%) | (0.35, 0.02) |
 | LLaMA-3.1-8B | W4A4KV4, 70% unstructured | 59.98 | **58.70** (−2.1%) | (0.15, 0.01) |
 | LLaMA-3.1-8B | W2A16 g128, 50% unstructured | 22.59 | **19.01** (−15.8%) | (0.18, 0.01) |
+| LLaMA-2-13B | W4A4KV4, 70% unstructured | 23.50 | **20.52** (−12.7%) | (0.17, 0.01) |
+| LLaMA-2-13B | W2A16 g128, 50% unstructured | 11.01 | **8.65** (−21.4%) | (0.26, 0.01) |
 
 - **Mask.** On LLaMA-2-7B the exact pairwise mask alone lowers OBR's perplexity from 21.42 to
   18.63.
+- **All settings.** QDrift has the lower WikiText-2 perplexity than OBR in all 21 model and
+  setting pairs (LLaMA-2-7B, LLaMA-3.1-8B, LLaMA-2-13B), and in every seed of the seed study.
+  One compression costs 1.96–2.22× OBR's.
+- **Zero-shot.** At two-bit weights QDrift raises the average accuracy on LLaMA-2-7B (+5.3) and
+  LLaMA-2-13B (+2.8); at W4A4KV4 50% OBR has the higher average on all three models.
 - **Kernels.** On an RTX 4090, the pairwise 4:8 sparse INT4 GEMM is 1.14–1.34× faster than dense
   INT4 at prefill and 1.87–3.05× faster at decode.
 

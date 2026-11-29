@@ -4,8 +4,9 @@
 ``results/benchmarks/formats__*`` records of ``benchmark/inference/formats.py``.
 
 Three panels, one bar group per model and one bar per format: weight memory,
-decode latency per token at batch 1, and decode throughput at batch 16.  FP16
-LLaMA-2-13B does not fit on the 24 GB card and is marked instead of drawn.
+decode latency per token at batch 1, and decode throughput at batch 16.  A
+format that does not fit on the 24 GB card (FP16 LLaMA-2-13B; W4A16 LLaMA-2-13B at
+batch 16, whose FP16 KV cache with CUDA-graph capture exceeds it) is marked "OOM".
 OBR and QDrift share every format, so the figure holds for both.
 
     python visualize/plots/deploy_formats.py
@@ -44,7 +45,9 @@ def main() -> None:
                 x = i + (j - (len(P.FORMATS) - 1) / 2) * width
                 record = P.load_format(model, fmt, batch)
                 if record is None:
-                    if fmt == "fp16" and P.load_format(model, "w4a4-s50", batch):
+                    # Out of memory on the 24 GB card: the model was benchmarked, this
+                    # format at this batch did not fit (FP16 13B; W4A16 13B at batch 16).
+                    if any(P.load_format(model, f, 1) for f, _ in P.FORMATS):
                         ax.annotate("OOM", (x, 0), xytext=(0, 2), textcoords="offset points",
                                     ha="center", va="bottom", fontsize=5, rotation=90,
                                     color=S.INK_2)
