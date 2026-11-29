@@ -22,17 +22,15 @@ through different floating-point arithmetic).  ``alpha = gamma = 0`` is OBR;
 
 from __future__ import annotations
 
-import math
 
 import torch
 
 __all__ = [
-    "auto_mixture",
+    "derived_mixture",
     "drift_weight",
     "ledoit_wolf_intensity",
     "mixture_hessians",
     "precision_weight",
-    "trust_region_weight",
 ]
 
 
@@ -63,27 +61,13 @@ def mixture_hessians(
     return hessian, mix_asym * hessian_diff
 
 
-def trust_region_weight(cancellable: float, error: float) -> float:
-    """alpha with ``alpha^2 s = (1 - alpha^2) eps``: the drift correction may
-    move the layer output by no more than the compression error the layer
-    already injects (docs/mix-auto.md).  ``s`` is the in-sample cancellable
-    drift ``tr(W D H^-1 D^T W^T)``, ``eps`` the OBR solution's error
-    ``tr(E H E^T)``; no drift (``s = 0``) gives 1, ``s >> eps`` gives
-    ``sqrt(eps / s)``."""
-    if cancellable <= 0.0:
-        return 1.0
-    if error <= 0.0:
-        return 0.0
-    return math.sqrt(error / (cancellable + error))
-
-
 def precision_weight(cancellable: float, error: float) -> float:
-    """alpha = eps / (s + eps) (``--mix-rule prec``): each of the two targets
-    weighted by the inverse of its cost, the asymmetric target's ``s`` (how
-    far its drift correction moves the layer output, ``tr(W D H^-1 D^T W^T)``)
-    and the symmetric target's ``eps`` (the error ``tr(E H E^T)`` of OBR's
-    solution).  A stated rule, chosen for its behaviour; it is the square of
-    :func:`trust_region_weight`.  No drift (``s = 0``) gives 1."""
+    """QDrift's asymmetric weight ``alpha = eps / (s + eps)`` (``--mix-rule
+    prec``): the asymmetric and the symmetric target weighted by the inverse
+    of their costs, ``s = tr(W D H^-1 D^T W^T)`` (how far the full drift
+    correction moves the layer output) and ``eps = tr(E H E^T)`` (the error
+    of OBR's solution, ``E = W_hat_OBR - W``).  A stated rule, chosen for its
+    behaviour, not derived from the objective.  No drift (``s = 0``) gives 1."""
     if cancellable <= 0.0:
         return 1.0
     if error <= 0.0:
@@ -110,9 +94,9 @@ def ledoit_wolf_intensity(
     return variance / (variance + bias)
 
 
-def auto_mixture(alpha: float, intensity: float) -> tuple[float, float]:
+def derived_mixture(alpha: float, intensity: float) -> tuple[float, float]:
     """``(alpha, gamma)`` of the derived mixture: the asymmetric target gets the
-    trust-region weight, and the remaining ``1 - alpha`` (the two targets
-    that are not drift corrections) is split between the clean and symmetric
+    precision weight, and the remaining ``1 - alpha`` (the two targets that
+    are not drift corrections) is split between the clean and symmetric
     targets by the Ledoit-Wolf intensity."""
     return alpha, (1.0 - alpha) * intensity

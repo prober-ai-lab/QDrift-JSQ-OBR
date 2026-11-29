@@ -160,7 +160,7 @@ def seed_numbers(n: Numbers, runs) -> None:
     for model, bits, pattern in P.SEED_SPEC:
         tags = runs[(model, bits, pattern, P.CALIB)]
         obr_seeds = T.seeds_of(tags, "seq") or T.seeds_of(tags, "qdrift-a0c0")
-        qd_seeds = T.seeds_of(tags, T.AUTO_TAG)
+        qd_seeds = T.seeds_of(tags, T.PREC_TAG)
         if len(obr_seeds) < 2 or len(qd_seeds) < 2:
             continue
         om, osd = T.mean_sd(obr_seeds)

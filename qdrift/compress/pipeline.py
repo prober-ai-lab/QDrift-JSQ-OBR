@@ -50,12 +50,11 @@ from qdrift.obr.calibrate import (
     layer_groups,
 )
 from qdrift.obr.drift import (
-    auto_mixture,
+    derived_mixture,
     drift_weight,
     ledoit_wolf_intensity,
     mixture_hessians,
     precision_weight,
-    trust_region_weight,
 )
 from qdrift.obr.obr import compensate_pruning_error, split_mask
 from qdrift.prune.criteria import (
@@ -105,12 +104,12 @@ def _dual_path(recipe: CompressionRecipe) -> bool:
     """QDrift needs the full-precision stream unless its mixture is OBR's."""
     comp = recipe.compensation
     return comp.method == "drift" and (
-        comp.mix_rule != "fixed" or comp.mix_asym > 0.0 or comp.mix_clean > 0.0
+        comp.mix_rule != "grid" or comp.mix_asym > 0.0 or comp.mix_clean > 0.0
     )
 
 
 @torch.no_grad()
-def _auto_moments(
+def _mixture_moments(
     fp_input: torch.Tensor,
     compressed_input: torch.Tensor,
     device: str,
@@ -144,7 +143,7 @@ def _auto_moments(
 
 
 @torch.no_grad()
-def _auto_mix(
+def _prec_mix(
     recipe: CompressionRecipe,
     qparams: tuple[int, int, float],
     names: list[str],
@@ -153,16 +152,16 @@ def _auto_mix(
     compressed_input: torch.Tensor,
     device: str,
 ) -> tuple[tuple[float, float], dict[str, float]]:
-    """Derive one layer group's mixture ``(alpha, gamma)`` (docs/mix-auto.md).
+    """Derive one layer group's mixture ``(alpha, gamma)`` (docs/mix-prec.md).
 
-    alpha: trust region ``alpha^2 s = (1 - alpha^2) eps`` with ``s`` the
-    group's in-sample cancellable drift ``sum tr(W D H^-1 D^T W^T)`` and
+    alpha: the precision weight ``eps / (s + eps)`` with ``s`` the group's
+    in-sample cancellable drift ``sum tr(W D H^-1 D^T W^T)`` and
     ``eps`` the error ``sum tr(E H E^T)`` of OBR's solution (one reference
     solve of each layer with ``(0, 0)``); gamma: the Ledoit-Wolf intensity of
     shrinking ``H_Xhat`` toward ``H_X``, applied to the remaining ``1 - alpha``.
     """
     comp = recipe.compensation
-    hessian, half, hessian_fp, diff = _auto_moments(fp_input, compressed_input, device)
+    hessian, half, hessian_fp, diff = _mixture_moments(fp_input, compressed_input, device)
     intensity = ledoit_wolf_intensity(hessian, half, hessian_fp)
     del half, hessian_fp
     factor = torch.linalg.cholesky(_damped(hessian, comp.damping))
@@ -187,9 +186,8 @@ def _auto_mix(
             (projected.t() * torch.cholesky_solve(projected.t(), factor)).sum()
         )
         del solved, dense, delta, projected
-    weight_rule = precision_weight if comp.mix_rule == "prec" else trust_region_weight
-    alpha = weight_rule(cancellable, error)
-    mix = auto_mixture(alpha, intensity)
+    alpha = precision_weight(cancellable, error)
+    mix = derived_mixture(alpha, intensity)
     del hessian, diff, factor
     torch.cuda.empty_cache()
     return mix, {
@@ -940,7 +938,7 @@ def compress(
         else f"signed_int{recipe.weight.bits}"
     )
 
-    auto_meta: dict[str, dict[str, float]] = {}
+    mix_meta: dict[str, dict[str, float]] = {}
     for group in groups:
         fp_input = None
         compressed_input = None
@@ -961,8 +959,8 @@ def compress(
 
         results: list[LayerResult] = []
         names = list(group.names)
-        if recipe.compensation.mix_rule != "fixed":
-            mix, info = _auto_mix(
+        if recipe.compensation.mix_rule != "grid":
+            mix, info = _prec_mix(
                 recipe, qparams, names, layers, fp_input, compressed_input, main_device
             )
             comp = recipe.compensation
@@ -973,7 +971,7 @@ def compress(
                     mix_table=comp.mix_table + tuple((n, mix[0], mix[1]) for n in names),
                 ),
             )
-            auto_meta.update({n: info for n in names})
+            mix_meta.update({n: info for n in names})
             print(
                 f"mix-{recipe.compensation.mix_rule} {','.join(names)} alpha={info['alpha']:.4f} "
                 f"beta={info['beta']:.4f} gamma={info['gamma']:.4f} "
@@ -1259,7 +1257,7 @@ def compress(
         "value_layout": value_layout,
         "scale_layout": scale_layout,
     }
-    for name, info in auto_meta.items():
+    for name, info in mix_meta.items():
         layer_meta[name]["mix"] = info
     config["layers"] = layer_meta
     if run is not None:

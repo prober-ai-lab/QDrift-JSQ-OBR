@@ -10,7 +10,7 @@ in ``visualize/plots/style.py`` (``figs/png/<name>.png`` + ``figs/pdf/<name>.pdf
 
 Numbers are pulled live from the v2 result records so a table never drifts from
 the campaign.  QDrift is the run whose per-layer mixture is derived from the
-calibration statistics (``qdrift-auto``, ``qdrift_of``).  The fixed-weight grid
+calibration statistics (``qdrift-prec``, ``qdrift_of``).  The fixed-weight grid
 (LLaMA-2-7B) is compared with it through ``select``, which picks the grid point
 with the lowest WikiText-2 *validation* perplexity.  Every ``vs OBR`` delta is
 computed on the reported *test* perplexity.
@@ -32,8 +32,8 @@ TABLES = ROOT / "tables"
 RESULTS_V2 = ROOT / "results" / "v2"
 
 TAG_RE = re.compile(r"^qdrift-a(?P<alpha>[0-9.]+)c(?P<gamma>[0-9.]+)$")
-# QDrift with the per-layer mixture derived during compression (--mix-rule auto).
-AUTO_TAG = "qdrift-auto"
+# QDrift with the per-layer mixture derived during compression (--mix-rule prec, the default).
+PREC_TAG = "qdrift-prec"
 
 # Display names for the bit-width tag of a setting.
 BITS_LABEL = {"W4A4": "W4A4KV4", "W4A16": "W4A16", "W2A16": "W2A16 g128"}
@@ -66,7 +66,7 @@ def mix_of(tag: str | None) -> tuple[float, float] | None:
 def load_runs(folder: Path | str = RESULTS_V2) -> dict[tuple, dict[str, dict]]:
     """Group v2 records by ``(model, bits, pattern, calib)`` -> ``{tag: record}``.
 
-    Only QDrift (``qdrift-auto``) and records on the fixed mixture grid (``seq``,
+    Only QDrift (``qdrift-prec``) and records on the fixed mixture grid (``seq``,
     ``qdrift``, ``qdrift-a*c*``) are kept; localization and diagnostic tags are
     dropped.  When several
     seeds of the same point exist they are stored under ``tag`` with a seed
@@ -78,7 +78,7 @@ def load_runs(folder: Path | str = RESULTS_V2) -> dict[tuple, dict[str, dict]]:
         record = json.loads(path.read_text(encoding="utf-8"))
         ppl = record.get("ppl")
         tag = record.get("calibration")
-        if not ppl or "wikitext2" not in ppl or (mix_of(tag) is None and tag != AUTO_TAG):
+        if not ppl or "wikitext2" not in ppl or (mix_of(tag) is None and tag != PREC_TAG):
             continue
         key = (
             record.get("model"),
@@ -100,7 +100,7 @@ def _val(record: dict) -> float:
 
 def qdrift_of(tags: dict[str, dict]) -> dict | None:
     """QDrift's record (derived per-layer mixture, seed 42), or ``None``."""
-    return tags.get(AUTO_TAG)
+    return tags.get(PREC_TAG)
 
 
 def mean_mix(record: dict) -> tuple[float, float] | None:
@@ -115,7 +115,7 @@ def mean_mix(record: dict) -> tuple[float, float] | None:
 
 def grid_size(tags: dict[str, dict]) -> int:
     """Number of fixed-weight grid points (OBR included) evaluated at seed 42."""
-    return sum(1 for t in tags if "@" not in t and t != AUTO_TAG)
+    return sum(1 for t in tags if "@" not in t and t != PREC_TAG)
 
 
 def select(tags: dict[str, dict]) -> tuple[dict | None, dict | None, dict | None]:
@@ -128,7 +128,7 @@ def select(tags: dict[str, dict]) -> tuple[dict | None, dict | None, dict | None
     reproducible and never worse than OBR on the criterion.  ``pure`` is
     ``(1, 0)`` or ``None``.
     """
-    seed42 = {t: r for t, r in tags.items() if "@" not in t and t != AUTO_TAG}
+    seed42 = {t: r for t, r in tags.items() if "@" not in t and t != PREC_TAG}
     obr = seed42.get("seq") or seed42.get("qdrift-a0c0")
     if obr is None:
         return None, None, None

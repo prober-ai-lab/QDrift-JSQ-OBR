@@ -6,7 +6,7 @@ Unlike the minitest figures, this script reads ``results/v2/`` run records
 (one per (alpha, gamma) point) rather than ``results/minitests/``.
 
 QDrift is the run with the per-layer mixture derived from the calibration
-statistics (``qdrift-auto``); the fixed (alpha, gamma) grid exists for LLaMA-2-7B.
+statistics (``qdrift-prec``); the fixed (alpha, gamma) grid exists for LLaMA-2-7B.
 
 ``delta-vs-obr`` (all models)
     Test perplexity of QDrift and of the pure asymmetric target (1, 0),
@@ -89,8 +89,8 @@ def load_points(model: str, setting: str, calib: str = "c128x1024") -> list[dict
     return list(points.values())
 
 
-def _auto_record(model: str, setting: str) -> dict | None:
-    path = RESULTS_V2 / f"{model}_obr_{setting}_c128x1024_{T.AUTO_TAG}_seed42.json"
+def _prec_record(model: str, setting: str) -> dict | None:
+    path = RESULTS_V2 / f"{model}_obr_{setting}_c128x1024_{T.PREC_TAG}_seed42.json"
     if not path.exists():
         return None
     record = json.loads(path.read_text(encoding="utf-8"))
@@ -123,14 +123,14 @@ def ppl_vs_sparsity(model: str, quant: str) -> None:
         if obr is None or selected is None:
             continue
         pure = by_mix.get((1.0, 0.0))
-        auto = _auto_record(model, f"{quant}_s{s}")
+        prec = _prec_record(model, f"{quant}_s{s}")
         rows.append(
             {
                 "s": s / 100,
                 "obr": obr["test"],
                 "selected": selected["test"],
                 "pure": pure["test"] if pure else None,
-                "auto": auto["ppl"]["wikitext2"] if auto else None,
+                "prec": prec["ppl"]["wikitext2"] if prec else None,
                 "alpha": selected["alpha"],
             }
         )
@@ -150,8 +150,8 @@ def ppl_vs_sparsity(model: str, quant: str) -> None:
         ax.annotate(f"$\\alpha{{=}}{r['alpha']:g}$", (r["s"], r["selected"]),
                     textcoords="offset points", xytext=(4, -10), fontsize=6,
                     color=S.SERIES[2])
-    if all(r["auto"] is not None for r in rows):
-        ax.plot(xs, [r["auto"] for r in rows], color=S.COMP_COLOR["drift"],
+    if all(r["prec"] is not None for r in rows):
+        ax.plot(xs, [r["prec"] for r in rows], color=S.COMP_COLOR["drift"],
                 marker="o", label="QDrift (derived)")
     ax.set_xlabel("sparsity $s$")
     ax.set_ylabel("WikiText-2 perplexity")
@@ -202,10 +202,10 @@ def alpha_profiles() -> None:
             best = min(range(len(line)), key=lambda i: ratios[i])
             ax.plot(alphas[best], ratios[best], color=color, marker=marker,
                     markersize=4.5, linestyle="none")
-            auto = _auto_record(model, setting)
-            mix = T.mean_mix(auto) if auto else None
+            prec = _prec_record(model, setting)
+            mix = T.mean_mix(prec) if prec else None
             if mix is not None:
-                ax.plot(mix[0], auto["ppl"]["wikitext2_val"] / obr["val"], color=color,
+                ax.plot(mix[0], prec["ppl"]["wikitext2_val"] / obr["val"], color=color,
                         marker="*", markersize=7, markeredgecolor=S.INK_2,
                         markeredgewidth=0.4, linestyle="none", zorder=5)
             handles.setdefault(_pretty(setting), handle)
@@ -330,7 +330,7 @@ def derived_mixture_vs_depth() -> None:
     drawn = False
     for col, model in enumerate(DEPTH_MODELS):
         for i, (setting, label) in enumerate(DEPTH_SETTINGS):
-            record = _auto_record(model, setting)
+            record = _prec_record(model, setting)
             if record is None or T.mean_mix(record) is None:
                 continue
             per_block: dict[int, list[tuple[float, float]]] = {}
@@ -356,7 +356,7 @@ def derived_mixture_vs_depth() -> None:
     axes[0][0].set_ylim(0, 1.02)
     fig.legend(handles.values(), handles.keys(), loc="upper center",
                bbox_to_anchor=(0.5, -0.01), ncol=len(handles), frameon=False)
-    S.save(fig, "results__mixture_auto__all__derived-mixture-vs-depth")
+    S.save(fig, "results__mixture_prec__all__derived-mixture-vs-depth")
 
 
 LOCALIZATION_ORDER = (

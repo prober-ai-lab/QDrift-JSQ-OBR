@@ -201,21 +201,24 @@ def test_localized_mixture_layers(monkeypatch) -> None:
     assert torch.equal(P._process_full_layer(local, qparams, outside, weight, x, z, "cpu", True).new_weight, obr.new_weight)
 
 
-def test_auto_rule_names_and_validation() -> None:
-    comp = CompensationSpec(method="drift", mix_rule="auto")
+def test_prec_rule_names_and_validation() -> None:
+    comp = CompensationSpec(method="drift", mix_rule="prec")
     recipe = CompressionRecipe(compensation=comp)
     recipe.validate()
-    assert run_name(recipe).endswith("_qdrift-auto_seed42")
+    assert run_name(recipe).endswith("_qdrift-prec_seed42")
     assert CompensationSpec.from_dict(comp.to_dict()) == comp
+    # The grid rule is implicit: its stored names and hashes do not change.
     assert "mix_rule" not in CompensationSpec(method="drift").to_dict()
+    assert CompensationSpec(method="drift").mix_rule == "grid"
     with pytest.raises(ValueError):
         comp.mix_for("model.layers.0.self_attn.q_proj")
     table = replace_table(comp, (("l", 0.3, 0.1),))
     assert table.mix_for("l") == (0.3, 0.1)
     for bad in (
-        CompensationSpec(method="obr", mix_rule="auto"),
-        CompensationSpec(method="drift", mix_rule="auto", mix_asym=0.25),
-        CompensationSpec(method="drift", mix_rule="auto", mix_blocks=(0, 3)),
+        CompensationSpec(method="obr", mix_rule="prec"),
+        CompensationSpec(method="drift", mix_rule="prec", mix_asym=0.25),
+        CompensationSpec(method="drift", mix_rule="prec", mix_blocks=(0, 3)),
+        CompensationSpec(method="drift", mix_rule="auto"),
         CompensationSpec(method="drift", mix_rule="nope"),
     ):
         with pytest.raises(ValueError):
@@ -228,13 +231,15 @@ def replace_table(comp, rows):
     return replace(comp, mix_table=rows)
 
 
-def test_trust_region_and_shrinkage() -> None:
-    from qdrift.obr.drift import auto_mixture, ledoit_wolf_intensity, trust_region_weight
+def test_precision_weight_and_shrinkage() -> None:
+    from qdrift.obr.drift import derived_mixture, ledoit_wolf_intensity, precision_weight
 
-    assert trust_region_weight(0.0, 1.0) == 1.0
-    assert trust_region_weight(3.0, 1.0) == pytest.approx(0.5)
-    alpha = trust_region_weight(0.45, 0.03)
-    assert alpha ** 2 * 0.45 == pytest.approx((1 - alpha ** 2) * 0.03)
+    assert precision_weight(0.0, 1.0) == 1.0
+    assert precision_weight(1.0, 0.0) == 0.0
+    assert precision_weight(3.0, 1.0) == pytest.approx(0.25)
+    alpha = precision_weight(0.45, 0.03)
+    # Inverse-cost weights: alpha / (1 - alpha) = (1 / s) / (1 / eps).
+    assert alpha / (1 - alpha) == pytest.approx(0.03 / 0.45)
     x, z = _inputs(rows=4096, cols=16, seed=3)
     h_hat = z.t() @ z / z.shape[0]
     half = z[:2048].t() @ z[:2048] / 2048
@@ -244,11 +249,11 @@ def test_trust_region_and_shrinkage() -> None:
     # More drift (a larger H_Xhat - H_X) shrinks less.
     assert ledoit_wolf_intensity(h_hat, half, 0.5 * h_fp) < lw
     assert ledoit_wolf_intensity(h_hat, half, h_hat) == 1.0
-    a, g = auto_mixture(0.4, 0.25)
+    a, g = derived_mixture(0.4, 0.25)
     assert (a, g) == (0.4, pytest.approx(0.15)) and 1 - a - g > 0
 
 
-def test_auto_mix_group(monkeypatch) -> None:
+def test_prec_mix_group(monkeypatch) -> None:
     """The derived mixture is interior and matches the closed forms."""
     monkeypatch.setattr(P.torch.cuda, "set_device", lambda device: None)
     x, z = _inputs(rows=512, cols=64, seed=11)
@@ -259,9 +264,9 @@ def test_auto_mix_group(monkeypatch) -> None:
             self.weight = type("W", (), {"data": torch.randn(rows, 64, generator=generator)})()
 
     layers = {"a": _Layer(16), "b": _Layer(8)}
-    recipe = _layer_recipe(CompensationSpec(method="drift", mix_rule="auto"))
+    recipe = _layer_recipe(CompensationSpec(method="drift", mix_rule="prec"))
     qparams = qrange(4, "midtread")
-    (alpha, gamma), info = P._auto_mix(recipe, qparams, ["a", "b"], layers, x, z, "cpu")
+    (alpha, gamma), info = P._prec_mix(recipe, qparams, ["a", "b"], layers, x, z, "cpu")
     assert 0.0 < alpha < 1.0 and 0.0 < gamma and alpha + gamma < 1.0
     h = z.t() @ z / z.shape[0]
     d = (z - x).t() @ z / z.shape[0]
@@ -271,7 +276,8 @@ def test_auto_mix_group(monkeypatch) -> None:
         for n in ("a", "b")
     )
     assert info["cancellable"] == pytest.approx(expected, rel=1e-4)
-    assert alpha ** 2 * info["cancellable"] == pytest.approx((1 - alpha ** 2) * info["error"], rel=1e-6)
+    assert alpha == pytest.approx(info["error"] / (info["cancellable"] + info["error"]), rel=1e-9)
+    assert gamma == pytest.approx((1 - alpha) * info["intensity"], rel=1e-9)
     # The reference is OBR's own layer.
     obr = P._process_full_layer(_layer_recipe(CompensationSpec(method="obr")), qparams, "a", layers["a"].weight.data, z, None, "cpu", True)
     delta = obr.new_weight.float() - layers["a"].weight.data
@@ -290,57 +296,25 @@ def _cli_recipe(*flags: str) -> CompressionRecipe:
     return recipe
 
 
-def test_cli_defaults_to_auto() -> None:
-    """``--comp drift`` alone derives the weights; fixed weights must be asked
-    for, so the stored run names (and recipe hashes) of the grid, the pure
-    asymmetric target and OBR stay unchanged."""
-    auto = _cli_recipe("--comp", "drift")
-    assert auto.compensation.mix_rule == "auto"
-    assert run_name(auto).endswith("_qdrift-auto_seed42")
+def test_cli_defaults_to_prec() -> None:
+    """``--comp drift`` alone derives the weights (``prec``); a grid point must
+    be asked for with ``--mix-rule grid``, so the stored run names (and recipe
+    hashes) of the grid, the pure asymmetric target and OBR stay unchanged."""
+    prec = _cli_recipe("--comp", "drift")
+    assert prec.compensation.mix_rule == "prec"
+    assert run_name(prec).endswith("_qdrift-prec_seed42")
+    assert run_name(_cli_recipe("--comp", "drift", "--mix-rule", "prec")) == run_name(prec)
     assert run_name(_cli_recipe("--comp", "obr")).endswith("_seq_seed42")
-    pure = _cli_recipe("--comp", "drift", "--mix-rule", "fixed")
+    pure = _cli_recipe("--comp", "drift", "--mix-rule", "grid")
     assert run_name(pure) == run_name(CompressionRecipe(compensation=CompensationSpec(method="drift")))
     assert pure.recipe_hash() == CompressionRecipe(compensation=CompensationSpec(method="drift")).recipe_hash()
-    grid = _cli_recipe("--comp", "drift", "--mix-rule", "fixed", "--mix-asym", "0.25", "--mix-clean", "0")
+    grid = _cli_recipe("--comp", "drift", "--mix-rule", "grid", "--mix-asym", "0.25", "--mix-clean", "0")
     assert run_name(grid).endswith("_qdrift-a0.25c0_seed42")
-    local = _cli_recipe("--comp", "drift", "--mix-rule", "fixed", "--mix-blocks", "0-7")
+    local = _cli_recipe("--comp", "drift", "--mix-rule", "grid", "--mix-blocks", "0-7")
     assert run_name(local).endswith("_qdrift-L0-7_seed42")
-    for flags in (("--mix-asym", "1"), ("--mix-clean", "0"), ("--mix-blocks", "0-3"), ("--mix-modules", "attn")):
+    for flags in (("--mix-asym", "1"), ("--mix-clean", "0"), ("--mix-blocks", "0-3"), ("--mix-modules", "attn"),
+                  ("--mix-rule", "prec", "--mix-asym", "0.25")):
         with pytest.raises(SystemExit):
             _cli_recipe("--comp", "drift", *flags)
-
-
-def test_precision_rule(monkeypatch) -> None:
-    """``prec``: alpha = eps / (s + eps) on the auto rule's own statistics, its
-    own run tag, and the same validation as ``auto``."""
-    from qdrift.obr.drift import precision_weight, trust_region_weight
-
-    assert precision_weight(0.0, 1.0) == 1.0
-    assert precision_weight(1.0, 0.0) == 0.0
-    assert precision_weight(3.0, 1.0) == pytest.approx(0.25)
-    for s, e in ((0.45, 0.03), (987.6, 416.6), (5.3, 0.26)):
-        assert precision_weight(s, e) == pytest.approx(trust_region_weight(s, e) ** 2)
-    prec = _cli_recipe("--comp", "drift", "--mix-rule", "prec")
-    assert run_name(prec).endswith("_qdrift-prec_seed42")
     with pytest.raises(SystemExit):
-        _cli_recipe("--comp", "drift", "--mix-rule", "prec", "--mix-asym", "0.25")
-    monkeypatch.setattr(P.torch.cuda, "set_device", lambda device: None)
-    x, z = _inputs(rows=512, cols=64, seed=11)
-    generator = torch.Generator().manual_seed(2)
-
-    class _Layer:
-        def __init__(self, rows):
-            self.weight = type("W", (), {"data": torch.randn(rows, 64, generator=generator)})()
-
-    layers = {"a": _Layer(16), "b": _Layer(8)}
-    qparams = qrange(4, "midtread")
-    mixes = {}
-    for rule in ("auto", "prec"):
-        recipe = _layer_recipe(CompensationSpec(method="drift", mix_rule=rule))
-        mixes[rule] = P._auto_mix(recipe, qparams, ["a", "b"], layers, x, z, "cpu")
-    (a_auto, _), info_auto = mixes["auto"]
-    (a_prec, g_prec), info_prec = mixes["prec"]
-    assert info_prec["cancellable"] == pytest.approx(info_auto["cancellable"])
-    assert info_prec["error"] == pytest.approx(info_auto["error"])
-    assert a_prec == pytest.approx(a_auto ** 2)
-    assert g_prec == pytest.approx((1 - a_prec) * info_prec["intensity"])
+        _cli_recipe("--comp", "drift", "--mix-rule", "auto")
