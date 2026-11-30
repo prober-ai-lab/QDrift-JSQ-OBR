@@ -30,6 +30,7 @@ class OBRMechanism(Mechanism):
         qparams: tuple[int, int, float],
         grid: str,
         alpha: float,
+        stages: int = 2,
     ) -> Compensation:
         state = compensate_pruning_error(
             weight,
@@ -45,6 +46,9 @@ class OBRMechanism(Mechanism):
             "damping": stats.damping,
             "lambda": stats.damping * stats.mean_diag,
         }
+        if stages == 1:
+            # Quantization-backend ablation: pruning compensation only.
+            return Compensation(values=state.retained, system=stats.system, meta=meta)
         values = compensate_quantization_error(
             weight, state, scale, qparams, grid, alpha=alpha
         )

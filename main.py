@@ -87,6 +87,7 @@ def _add_recipe_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--mix-blocks", type=_block_range, default=None, help="drift, --mix-rule grid: apply the mixture only to decoder blocks FIRST-LAST (inclusive); OBR (0, 0) elsewhere. Localization ablation")
     parser.add_argument("--mix-modules", choices=("all", "attn", "mlp_in", "mlp_out"), default="all", help="drift, --mix-rule grid: apply the mixture only to attn (q/k/v/o), mlp_in (gate/up) or mlp_out (down); OBR (0, 0) elsewhere")
     parser.add_argument("--mix-rule", choices=("prec", "grid"), default=None, help="drift: prec (default) = alpha = 1 - l / (L - 1) for block l of L (a depth schedule), and gamma = (1 - alpha) times the Ledoit-Wolf intensity from each layer group's calibration statistics (docs/mix-decay.md); grid = one global --mix-asym/--mix-clean point (the grid search and the ablations)")
+    parser.add_argument("--comp-stages", type=int, choices=(1, 2), default=2, help="2 (default) = OBR's two-stage solve; 1 = pruning compensation only, then --quant on every retained weight (the quantization-backend ablation: rtn = plain rounding, gptq = GPTQ everywhere)")
     parser.add_argument("--rotation", choices=("hadamard", "none"), default="hadamard", help="hadamard=fast global Hadamard; none=identity")
     parser.add_argument("--nsamples", type=int, default=128)
     parser.add_argument("--seqlen", type=int, default=2048)
@@ -188,6 +189,7 @@ def _build_recipe(args: argparse.Namespace) -> CompressionRecipe:
         compensation=CompensationSpec(
             method=args.comp,
             damping=args.damping,
+            stages=args.comp_stages,
             **_mixture(args),
         ),
         nsamples=args.nsamples,

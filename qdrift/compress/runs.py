@@ -68,13 +68,16 @@ def run_name(recipe: CompressionRecipe) -> str:
     """The v2 run/checkpoint/result name of a recipe.
 
     The pruning criterion is named only when it is not SparseGPT and the
-    late-half quantizer only when it is not GPTQ, the v2 defaults, and the
+    late-half quantizer only when it is not GPTQ, the v2 defaults, the
+    compensation stages only when there is one (``stage1``), and the
     calibration size only when it is not ``CALIBRATION_SIZE``, e.g.
     ``llama2-7b_obr_w4a4_s50_wanda_c128x2048_qdrift_seed42``.
     """
     criterion = recipe.prune.criterion
     mask = [] if criterion == "sparsegpt" else [criterion]
     quant = [] if recipe.weight.method == "gptq" else [recipe.weight.method]
+    stages = recipe.compensation.stages
+    quant += [] if stages == 2 else [f"stage{stages}"]
     size = (recipe.nsamples, recipe.seqlen)
     calib = [] if size == CALIBRATION_SIZE else [f"c{size[0]}x{size[1]}"]
     return "_".join(

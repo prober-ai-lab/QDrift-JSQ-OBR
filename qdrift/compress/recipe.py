@@ -353,6 +353,12 @@ class CompensationSpec:
     ``mix_table`` holds the resulting ``(name, alpha, gamma)`` rows, filled by the
     pipeline, never by hand.  ``grid`` uses the global ``mix_asym`` /
     ``mix_clean`` (one point of the grid search, and the ablations).
+
+    ``stages = 1`` (the quantization-backend ablation) keeps only the pruning
+    compensation and then quantizes every retained weight with
+    ``WeightQuantSpec.method``: ``rtn`` rounds them all, ``gptq`` runs GPTQ over
+    all of them.  The default, 2, is OBR's two-stage solve with GPTQ on the late
+    columns.
     """
 
     method: str = "obr"
@@ -364,6 +370,7 @@ class CompensationSpec:
     mix_modules: str = "all"
     mix_rule: str = "grid"
     mix_table: tuple[tuple[str, float, float], ...] = ()
+    stages: int = 2
 
     def validate(self) -> None:
         if self.method not in ("none", "obr", "drift"):
@@ -374,6 +381,10 @@ class CompensationSpec:
             raise ValueError("damping must be non-negative")
         if self.mix_asym < 0.0 or self.mix_clean < 0.0 or self.mix_asym + self.mix_clean > 1.0:
             raise ValueError("mixture weights need mix_asym, mix_clean >= 0 and mix_asym + mix_clean <= 1")
+        if self.stages not in (1, 2):
+            raise ValueError("compensation stages must be 1 or 2")
+        if self.stages != 2 and self.method == "none":
+            raise ValueError("--comp-stages 1 needs --comp obr or drift")
         if self.method != "drift" and not self.is_default_mix():
             raise ValueError("mixture weights need --comp drift")
         if self.mix_modules not in MIX_MODULES:
@@ -463,6 +474,9 @@ class CompensationSpec:
             # Part of the checkpoint id: checkpoints of the earlier prec rule,
             # alpha = eps / (s + eps), carry no such key and never match.
             data["mix_alpha"] = PREC_ALPHA
+        # Two stages stay implicit so the ids of existing checkpoints do not change.
+        if self.stages != 2:
+            data["stages"] = self.stages
         return data
 
     @classmethod
@@ -480,6 +494,7 @@ class CompensationSpec:
             ),
             mix_modules=str(data.get("mix_modules", "all")),
             mix_rule=str(data.get("mix_rule", "grid")),
+            stages=int(data.get("stages", 2)),
         )
 
 
@@ -647,6 +662,8 @@ class CompressionRecipe:
             parts.append(f"k{self.kv_cache.granularity.tag()}")
         infix = "_".join(parts)
         tag = f"{prefix}__{infix}__{self.compensation.method}{self.compensation.mix_tag()}"
+        if self.compensation.stages != 2:
+            tag += f"__stage{self.compensation.stages}"
         if self.prune.structure in ("2:4", "4:8"):
             tag += f"__pw{self.pairwise_fraction:g}"
         if self._has_hidden_nondefault():
@@ -700,7 +717,8 @@ def fp16_recipe(
         prune=replace(recipe.prune, sparsity=sparsity, structure=structure),
         compensation=replace(
             recipe.compensation, method="none", mix_asym=1.0, mix_clean=0.0,
-            mix_blocks=None, mix_modules="all", mix_rule="grid", mix_table=()
+            mix_blocks=None, mix_modules="all", mix_rule="grid", mix_table=(),
+            stages=2,
         ),
         pairwise_fraction=0.0,
         pairwise_layers=(),
@@ -727,7 +745,8 @@ def sparse_recipe(recipe: CompressionRecipe) -> CompressionRecipe:
         sparse,
         compensation=replace(
             recipe.compensation, method="obr", mix_asym=1.0, mix_clean=0.0,
-            mix_blocks=None, mix_modules="all", mix_rule="grid", mix_table=()
+            mix_blocks=None, mix_modules="all", mix_rule="grid", mix_table=(),
+            stages=2,
         ),
     )
 

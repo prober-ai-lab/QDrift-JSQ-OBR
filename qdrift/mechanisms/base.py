@@ -73,6 +73,7 @@ class Mechanism(ABC):
         qparams: tuple[int, int, float],
         grid: str,
         alpha: float,
+        stages: int = 2,
     ) -> Compensation:
         """Compensate pruning and early-half rounding of ``weight``.
 
@@ -85,4 +86,6 @@ class Mechanism(ABC):
             grid: ``midrise`` or ``midtread``.
             alpha: early/late split; columns before ``int(cols * alpha)``
                 are rounded here and compensated onto the later ones.
+            stages: 1 stops after the pruning compensation (no rounding
+                compensation); 2 is the full solve.
         """

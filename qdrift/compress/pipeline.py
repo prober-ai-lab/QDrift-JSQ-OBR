@@ -433,6 +433,7 @@ def _quantize_layer(
             qparams,
             recipe.weight.grid,
             recipe.compensation.alpha,
+            recipe.compensation.stages,
         )
         retained2 = compensation.values
         gptq_system = compensation.system
@@ -510,7 +511,9 @@ def _quantize_layer(
         )
         compensated_full.scatter_(1, keep, retained2)
         gptq_alpha = (
-            recipe.compensation.alpha if recipe.compensation.method != "none" else 0.0
+            recipe.compensation.alpha
+            if recipe.compensation.method != "none" and recipe.compensation.stages == 2
+            else 0.0  # GPTQ on every retained column
         )
         codes_full = gptq_quantize(
             compensated_full,
