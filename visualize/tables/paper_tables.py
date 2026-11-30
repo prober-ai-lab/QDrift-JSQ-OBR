@@ -146,7 +146,7 @@ def grid_vs_prec(runs) -> tuple[str, str]:
             cell(qd), _mean_mix_cell(qd), "1",
         ]))
     header = (r"Setting & OBR & grid search & $(\alpha,\gamma)$ & runs "
-              r"& QDrift (prec) & mean $(\alpha,\gamma)$ & runs")
+              r"& QDrift (derived) & mean $(\alpha,\gamma)$ & runs")
     return "grid_vs_prec", _render("lccccccc", header, [rows])
 
 
