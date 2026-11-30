@@ -25,7 +25,7 @@ from qdrift.compress.recipe import (  # noqa: E402
     WeightQuantSpec,
     GranularitySpec,
 )
-from qdrift.compress.runs import run_name  # noqa: E402
+from qdrift.compress.runs import run_metadata, run_name  # noqa: E402
 from qdrift.obr.drift import depth_weight  # noqa: E402
 from qdrift.quant.quantize import qrange  # noqa: E402
 
@@ -276,6 +276,21 @@ def test_prec_mix_group() -> None:
     assert P._prec_mix(x, z, "cpu", 0, 32)[0] == (1.0, 0.0)
     last = P._prec_mix(x, z, "cpu", 31, 32)[0]
     assert last == (0.0, pytest.approx(info["intensity"]))
+
+
+def test_run_metadata_keeps_the_mixture() -> None:
+    """The result JSON carries each layer's mixture, which ``--drop-checkpoint``
+    would otherwise delete with the sidecar; a layer without one gets no key."""
+    x, z = _inputs(rows=512, cols=64, seed=11)
+    _, info = P._prec_mix(x, z, "cpu", 8, 32)
+    layers = {
+        "prec": {"mechanism": "obr", "damping": 0.01, "mix": info, "nnz": 7},
+        "plain": {"mechanism": "obr", "damping": 0.01, "nnz": 7},
+    }
+    recipe = CompressionRecipe(compensation=CompensationSpec(method="drift", mix_rule="prec"))
+    per_layer = run_metadata(recipe, layers)["layers"]
+    assert per_layer["prec"] == {"mechanism": "obr", "damping": 0.01, "mix": info}
+    assert per_layer["plain"] == {"mechanism": "obr", "damping": 0.01}
 
 
 def _cli_recipe(*flags: str) -> CompressionRecipe:

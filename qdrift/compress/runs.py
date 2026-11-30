@@ -135,9 +135,10 @@ def run_metadata(
     """Fields every v2 checkpoint and result JSON carries.
 
     ``layers`` is the checkpoint's per-layer metadata; its mechanism fields
-    (``mechanism``, ``lambda``, ``damping``) are copied per layer.
+    (``mechanism``, ``lambda``, ``damping``) and QDrift's ``prec`` mixture weights
+    (``mix``) are copied per layer.
     """
-    keys = ("mechanism", "lambda", "damping")
+    keys = ("mechanism", "lambda", "damping", "mix")
     per_layer = {
         name: {key: meta[key] for key in keys if key in meta}
         for name, meta in (layers or {}).items()
