@@ -317,6 +317,8 @@ MIX_MODULES = {
 }
 # Mixture-weight rules (``CompensationSpec.mix_rule``).
 MIX_RULES = ("grid", "prec")
+# ``prec``'s alpha rule, recorded in the config (qdrift.obr.drift.depth_weight).
+PREC_ALPHA = "depth"
 _BLOCK_RE = re.compile(r"layers\.(\d+)\.")
 
 
@@ -342,12 +344,13 @@ class CompensationSpec:
     mixture to a subset of layers; every other layer gets ``(0, 0)``, i.e. OBR.
     This is the localization ablation; the defaults apply it everywhere.
 
-    ``mix_rule`` selects the weights.  ``prec`` (QDrift's default) derives each
-    layer group's ``(alpha, gamma)`` from its own calibration statistics during
-    compression: ``alpha = eps / (s + eps)`` (qdrift.obr.drift.precision_weight)
-    and ``gamma`` the Ledoit-Wolf share of ``H_Xhat`` toward ``H_X`` on the
+    ``mix_rule`` selects the weights.  ``prec`` (QDrift's default) sets each
+    layer group's ``(alpha, gamma)`` during compression: ``alpha`` falls
+    linearly with the block index, ``1 - l / (L - 1)``
+    (qdrift.obr.drift.depth_weight), and ``gamma`` is, from the group's
+    calibration statistics, the Ledoit-Wolf share of ``H_Xhat`` toward ``H_X`` on the
     remaining ``1 - alpha``; ``mix_asym`` / ``mix_clean`` are then ignored and
-    ``mix_table`` holds the derived ``(name, alpha, gamma)`` rows, filled by the
+    ``mix_table`` holds the resulting ``(name, alpha, gamma)`` rows, filled by the
     pipeline, never by hand.  ``grid`` uses the global ``mix_asym`` /
     ``mix_clean`` (one point of the grid search, and the ablations).
     """
@@ -402,7 +405,7 @@ class CompensationSpec:
             if row[0] == name:
                 return (row[1], row[2])
         if self.mix_rule != "grid":
-            raise ValueError(f"no derived mixture for layer {name}")
+            raise ValueError(f"no prec mixture for layer {name}")
         mix = (self.mix_asym, self.mix_clean)
         if self.is_global_mix():
             return mix
@@ -457,6 +460,9 @@ class CompensationSpec:
         # The grid rule stays implicit so the ids of the grid checkpoints do not change.
         if self.mix_rule != "grid":
             data["mix_rule"] = self.mix_rule
+            # Part of the checkpoint id: checkpoints of the earlier prec rule,
+            # alpha = eps / (s + eps), carry no such key and never match.
+            data["mix_alpha"] = PREC_ALPHA
         return data
 
     @classmethod

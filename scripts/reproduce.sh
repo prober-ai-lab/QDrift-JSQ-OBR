@@ -5,9 +5,9 @@
 # Reproduce the headline row of the paper's main table: LLaMA-2-7B, W4A4KV4 with
 # 70% unstructured sparsity, SparseGPT mask, GPTQ late half, 128x1024 WikiText-2
 # calibration, seed 42.  Runs OBR and QDrift, whose per-layer mixture weights
-# are derived from the calibration statistics (--mix-rule prec, the default of
-# --comp drift); each writes results/v2/<run name>.json with the WikiText-2 test
-# and validation perplexity (OBR 35.18, QDrift 26.58 test).
+# are a depth schedule for alpha and a calibration-based gamma (--mix-rule prec,
+# the default of --comp drift); each writes results/v2/<run name>.json with the WikiText-2 test
+# and validation perplexity (OBR 35.18, QDrift 20.74 test).
 #
 # Extra flags are passed to both runs, e.g. --devices cuda:1 or --zeroshot.
 set -euo pipefail

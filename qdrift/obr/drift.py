@@ -26,11 +26,11 @@ from __future__ import annotations
 import torch
 
 __all__ = [
-    "derived_mixture",
+    "depth_weight",
+    "prec_mixture",
     "drift_weight",
     "ledoit_wolf_intensity",
     "mixture_hessians",
-    "precision_weight",
 ]
 
 
@@ -61,18 +61,14 @@ def mixture_hessians(
     return hessian, mix_asym * hessian_diff
 
 
-def precision_weight(cancellable: float, error: float) -> float:
-    """QDrift's asymmetric weight ``alpha = eps / (s + eps)`` (``--mix-rule
-    prec``): the asymmetric and the symmetric target weighted by the inverse
-    of their costs, ``s = tr(W D H^-1 D^T W^T)`` (how far the full drift
-    correction moves the layer output) and ``eps = tr(E H E^T)`` (the error
-    of OBR's solution, ``E = W_hat_OBR - W``).  A stated rule, chosen for its
-    behaviour, not derived from the objective.  No drift (``s = 0``) gives 1."""
-    if cancellable <= 0.0:
-        return 1.0
-    if error <= 0.0:
-        return 0.0
-    return error / (cancellable + error)
+def depth_weight(block: int, blocks: int) -> float:
+    """``prec``'s asymmetric weight ``alpha = 1 - l / (L - 1)`` for block ``l`` of
+    ``L``: the full drift correction in the first block, none in the last.  A
+    depth schedule selected empirically on LLaMA-2-7B, not derived from the
+    objective or from calibration statistics (docs/mix-decay.md)."""
+    if not 0 <= block < blocks:
+        raise ValueError("block must be in [0, blocks)")
+    return 1.0 - block / max(blocks - 1, 1)
 
 
 def ledoit_wolf_intensity(
@@ -94,9 +90,9 @@ def ledoit_wolf_intensity(
     return variance / (variance + bias)
 
 
-def derived_mixture(alpha: float, intensity: float) -> tuple[float, float]:
-    """``(alpha, gamma)`` of the derived mixture: the asymmetric target gets the
-    precision weight, and the remaining ``1 - alpha`` (the two targets that
+def prec_mixture(alpha: float, intensity: float) -> tuple[float, float]:
+    """``(alpha, gamma)`` of ``prec``: the asymmetric target gets the depth
+    weight ``alpha``, and the remaining ``1 - alpha`` (the two targets that
     are not drift corrections) is split between the clean and symmetric
     targets by the Ledoit-Wolf intensity."""
     return alpha, (1.0 - alpha) * intensity

@@ -9,8 +9,8 @@ and ``tables/pdf/<name>.pdf`` -- the same fragment compiled standalone with
 in ``visualize/plots/style.py`` (``figs/png/<name>.png`` + ``figs/pdf/<name>.pdf``).
 
 Numbers are pulled live from the v2 result records so a table never drifts from
-the campaign.  QDrift is the run whose per-layer mixture is derived from the
-calibration statistics (``qdrift-prec``, ``qdrift_of``).  The fixed-weight grid
+the campaign.  QDrift is the ``--mix-rule prec`` run
+(``qdrift-prec``, ``qdrift_of``).  The fixed-weight grid
 (LLaMA-2-7B) is compared with it through ``select``, which picks the grid point
 with the lowest WikiText-2 *validation* perplexity.  Every ``vs OBR`` delta is
 computed on the reported *test* perplexity.
@@ -32,7 +32,7 @@ TABLES = ROOT / "tables"
 RESULTS_V2 = ROOT / "results" / "v2"
 
 TAG_RE = re.compile(r"^qdrift-a(?P<alpha>[0-9.]+)c(?P<gamma>[0-9.]+)$")
-# QDrift with the per-layer mixture derived during compression (--mix-rule prec, the default).
+# QDrift, with the per-layer mixture of --mix-rule prec (the default).
 PREC_TAG = "qdrift-prec"
 
 # Display names for the bit-width tag of a setting.
@@ -99,12 +99,12 @@ def _val(record: dict) -> float:
 
 
 def qdrift_of(tags: dict[str, dict]) -> dict | None:
-    """QDrift's record (derived per-layer mixture, seed 42), or ``None``."""
+    """QDrift's record (``prec``, seed 42), or ``None``."""
     return tags.get(PREC_TAG)
 
 
 def mean_mix(record: dict) -> tuple[float, float] | None:
-    """Mean derived ``(alpha, gamma)`` over the compressed layers of a QDrift run,
+    """Mean ``(alpha, gamma)`` over the compressed layers of a QDrift run,
     or ``None`` when the record carries no per-layer mixture."""
     mixes = [m["mix"] for m in (record.get("layers") or {}).values() if "mix" in m]
     if not mixes:
@@ -120,7 +120,7 @@ def grid_size(tags: dict[str, dict]) -> int:
 
 def select(tags: dict[str, dict]) -> tuple[dict | None, dict | None, dict | None]:
     """Return ``(obr, pure, selected)`` records for one fixed-weight grid (seed 42
-    only; QDrift's derived run is not a grid point).
+    only; QDrift's run is not a grid point).
 
     ``selected`` is the lowest-validation point; ties break toward the smallest
     mixture (then smaller gamma, then smaller alpha), so OBR wins a true tie and

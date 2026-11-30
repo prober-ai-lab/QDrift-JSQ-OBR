@@ -17,7 +17,7 @@ Keys are ``/``-separated; ``<m>`` is a model id (``llama2-7b``, ``llama3.1-8b``,
     <m>/<s>/{qd-abs,pure-abs}                         |qd-delta|, |pure-delta| (1 dp)
     <m>/qd-delta-{min,max}                            signed range of qd-delta over a model's rows
     overfit/w4a4-s50/max-abs                          largest |pure-delta| at W4A4KV4 50%
-    <m>/<s>/{mean-alpha,mean-gamma,mean-mix}          QDrift's derived mixture, mean over layers
+    <m>/<s>/{mean-alpha,mean-gamma,mean-mix}          QDrift's per-layer mixture, mean over layers
     llama2-7b/<s>/{grid,grid-val,grid-delta,grid-alpha,grid-gamma,grid-mix,grid-runs}
                                                       best fixed grid point (validation-selected)
     llama2-7b/<s>/grid-share                          (OBR - QDrift) / (OBR - grid), % of test PPL

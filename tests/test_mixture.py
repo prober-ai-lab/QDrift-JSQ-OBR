@@ -26,6 +26,7 @@ from qdrift.compress.recipe import (  # noqa: E402
     GranularitySpec,
 )
 from qdrift.compress.runs import run_name  # noqa: E402
+from qdrift.obr.drift import depth_weight  # noqa: E402
 from qdrift.quant.quantize import qrange  # noqa: E402
 
 
@@ -207,6 +208,9 @@ def test_prec_rule_names_and_validation() -> None:
     recipe.validate()
     assert run_name(recipe).endswith("_qdrift-prec_seed42")
     assert CompensationSpec.from_dict(comp.to_dict()) == comp
+    # The alpha rule is part of the id, so no checkpoint of another rule matches.
+    assert comp.to_dict()["mix_alpha"] == "depth"
+    assert "mix_alpha" not in CompensationSpec(method="drift").to_dict()
     # The grid rule is implicit: its stored names and hashes do not change.
     assert "mix_rule" not in CompensationSpec(method="drift").to_dict()
     assert CompensationSpec(method="drift").mix_rule == "grid"
@@ -231,15 +235,9 @@ def replace_table(comp, rows):
     return replace(comp, mix_table=rows)
 
 
-def test_precision_weight_and_shrinkage() -> None:
-    from qdrift.obr.drift import derived_mixture, ledoit_wolf_intensity, precision_weight
+def test_shrinkage_and_split() -> None:
+    from qdrift.obr.drift import prec_mixture, ledoit_wolf_intensity
 
-    assert precision_weight(0.0, 1.0) == 1.0
-    assert precision_weight(1.0, 0.0) == 0.0
-    assert precision_weight(3.0, 1.0) == pytest.approx(0.25)
-    alpha = precision_weight(0.45, 0.03)
-    # Inverse-cost weights: alpha / (1 - alpha) = (1 / s) / (1 / eps).
-    assert alpha / (1 - alpha) == pytest.approx(0.03 / 0.45)
     x, z = _inputs(rows=4096, cols=16, seed=3)
     h_hat = z.t() @ z / z.shape[0]
     half = z[:2048].t() @ z[:2048] / 2048
@@ -249,39 +247,35 @@ def test_precision_weight_and_shrinkage() -> None:
     # More drift (a larger H_Xhat - H_X) shrinks less.
     assert ledoit_wolf_intensity(h_hat, half, 0.5 * h_fp) < lw
     assert ledoit_wolf_intensity(h_hat, half, h_hat) == 1.0
-    a, g = derived_mixture(0.4, 0.25)
+    a, g = prec_mixture(0.4, 0.25)
     assert (a, g) == (0.4, pytest.approx(0.15)) and 1 - a - g > 0
 
 
-def test_prec_mix_group(monkeypatch) -> None:
-    """The derived mixture is interior and matches the closed forms."""
-    monkeypatch.setattr(P.torch.cuda, "set_device", lambda device: None)
+def test_depth_weight() -> None:
+    """alpha falls linearly from 1 in the first block to 0 in the last."""
+    assert [depth_weight(i, 5) for i in range(5)] == pytest.approx([1.0, 0.75, 0.5, 0.25, 0.0])
+    assert depth_weight(0, 32) == 1.0 and depth_weight(31, 32) == 0.0
+    assert depth_weight(0, 1) == 1.0
+    for bad in ((-1, 4), (4, 4)):
+        with pytest.raises(ValueError):
+            depth_weight(*bad)
+
+
+def test_prec_mix_group() -> None:
+    """alpha is the depth weight, gamma the Ledoit-Wolf share of the rest."""
+    from qdrift.obr.drift import ledoit_wolf_intensity
+
     x, z = _inputs(rows=512, cols=64, seed=11)
-    generator = torch.Generator().manual_seed(2)
-
-    class _Layer:
-        def __init__(self, rows):
-            self.weight = type("W", (), {"data": torch.randn(rows, 64, generator=generator)})()
-
-    layers = {"a": _Layer(16), "b": _Layer(8)}
-    recipe = _layer_recipe(CompensationSpec(method="drift", mix_rule="prec"))
-    qparams = qrange(4, "midtread")
-    (alpha, gamma), info = P._prec_mix(recipe, qparams, ["a", "b"], layers, x, z, "cpu")
-    assert 0.0 < alpha < 1.0 and 0.0 < gamma and alpha + gamma < 1.0
-    h = z.t() @ z / z.shape[0]
-    d = (z - x).t() @ z / z.shape[0]
-    system = P._damped(h, recipe.compensation.damping)
-    expected = sum(
-        float(torch.trace(layers[n].weight.data @ d @ torch.linalg.solve(system, d.t() @ layers[n].weight.data.t())))
-        for n in ("a", "b")
+    expected = ledoit_wolf_intensity(
+        z.t() @ z / 512, z[:256].t() @ z[:256] / 256, x.t() @ x / 512
     )
-    assert info["cancellable"] == pytest.approx(expected, rel=1e-4)
-    assert alpha == pytest.approx(info["error"] / (info["cancellable"] + info["error"]), rel=1e-9)
+    (alpha, gamma), info = P._prec_mix(x, z, "cpu", 8, 32)
+    assert alpha == depth_weight(8, 32) and 0.0 < gamma and alpha + gamma < 1.0
+    assert info["intensity"] == pytest.approx(expected, rel=1e-4)
     assert gamma == pytest.approx((1 - alpha) * info["intensity"], rel=1e-9)
-    # The reference is OBR's own layer.
-    obr = P._process_full_layer(_layer_recipe(CompensationSpec(method="obr")), qparams, "a", layers["a"].weight.data, z, None, "cpu", True)
-    delta = obr.new_weight.float() - layers["a"].weight.data
-    assert float(((delta @ h) * delta).sum()) < info["error"]
+    assert P._prec_mix(x, z, "cpu", 0, 32)[0] == (1.0, 0.0)
+    last = P._prec_mix(x, z, "cpu", 31, 32)[0]
+    assert last == (0.0, pytest.approx(info["intensity"]))
 
 
 def _cli_recipe(*flags: str) -> CompressionRecipe:

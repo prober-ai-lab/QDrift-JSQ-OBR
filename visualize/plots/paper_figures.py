@@ -14,7 +14,7 @@ Figure -> paper:
     regime (Fig. 1) · pipeline (Fig. 2) · drift (Figs. 3-4)
     · ppl_vs_sparsity (Fig. 7) · alpha_profiles (Sec. 5.3) · delta_vs_obr (Sec. 5.2)
     · localization (Sec. 3.3) · pairwise (Sec. 4.4) · feasible (App. B)
-    · derived_depth (derived per-layer mixture vs depth) · deploy (deployment formats)
+    · derived_depth (per-layer mixture vs depth) · deploy (deployment formats)
 """
 
 from __future__ import annotations

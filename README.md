@@ -48,18 +48,22 @@ GPTQ and the mask score all run unchanged. Setting $(\alpha,\gamma)=(0,0)$ gives
   steps, which run unchanged.</em></sub>
 </p>
 
-The weights are derived per layer group from calibration statistics, with no search
-(`--mix-rule prec`, the default). The asymmetric and the symmetric target are weighted by the
-inverse of their costs, $\alpha_\ell=\varepsilon_\ell/(s_\ell+\varepsilon_\ell)$. Here $s_\ell$ is how far the
-full drift correction moves the layer output and $\varepsilon_\ell$ is the error of OBR's own solution.
-The clean weight is $\gamma_\ell=(1-\alpha_\ell)\lambda^*_\ell$, with $\lambda^*_\ell$ the Ledoit–Wolf shrinkage
-intensity. One compression costs about twice OBR's. A global $(\alpha,\gamma)$ grid point remains
-available (`--mix-rule grid`); the grid search is compared with the derived weights on LLaMA-2-7B.
+The weights need no search (`--mix-rule prec`, the default). The asymmetric weight is a fixed
+depth schedule, $\alpha_\ell=1-\ell/(L-1)$ for block $\ell$ of $L$: full drift correction in the first
+block, none in the last. It was selected empirically on LLaMA-2-7B and is not derived from the
+objective or from calibration statistics.
+The clean weight is computed per layer group from its calibration statistics: $\gamma_\ell=(1-\alpha_\ell)\lambda^*_\ell$, with $\lambda^*_\ell$ the Ledoit–Wolf shrinkage
+intensity. A global $(\alpha,\gamma)$ grid point remains
+available (`--mix-rule grid`); the grid search is compared with `prec` on LLaMA-2-7B.
 
 A second, independent contribution is an **exact block-sequential selection of pairwise 4:8
 masks**, the only sparse layout that INT4 sparse tensor cores execute. It costs the same as GPTQ.
 
 ## Highlights
+
+> **The QDrift numbers, mean weights, figures and compression-time ratios below were measured with
+> the previous `prec` rule, $\alpha=\varepsilon/(s+\varepsilon)$. They have not been rerun with the
+> depth schedule.**
 
 WikiText-2 test perplexity (lower is better). Calibration is 128 × 1024 tokens from WikiText-2,
 with a SparseGPT mask and GPTQ on the late half:
@@ -157,7 +161,7 @@ The flags that matter most:
 | Flag | Meaning |
 |---|---|
 | `--comp {none,obr,drift}` | Compensation objective. `drift` is the QDrift mixture. |
-| `--mix-rule {prec,grid}` | `prec` (default for `drift`) derives every layer group's (α, γ) from its own calibration statistics, α = ε/(s+ε); run names end in `qdrift-prec`. `grid` uses one global pair, named by the point, e.g. `qdrift-a0.25c0` (grid search and ablations). |
+| `--mix-rule {prec,grid}` | `prec` (default for `drift`) uses the depth schedule α = 1 − ℓ/(L−1) and computes γ from each layer group's calibration statistics; run names end in `qdrift-prec`. `grid` uses one global pair, named by the point, e.g. `qdrift-a0.25c0` (grid search and ablations). |
 | `--mix-asym α`, `--mix-clean γ` | Grid-point mixture weights (`--mix-rule grid`). `(0, 0)` is OBR and `(1, 0)` the pure asymmetric target. |
 | `--mix-blocks A-B`, `--mix-modules {attn,mlp_in,mlp_out}` | With `--mix-rule grid`: apply the mixture only to some layers, with OBR elsewhere (localization ablation). |
 | `--structure {unstructured,2:4,4:8}`, `--sparsity` | Sparsity pattern and level. |

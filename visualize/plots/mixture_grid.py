@@ -5,19 +5,18 @@
 Unlike the minitest figures, this script reads ``results/v2/`` run records
 (one per (alpha, gamma) point) rather than ``results/minitests/``.
 
-QDrift is the run with the per-layer mixture derived from the calibration
-statistics (``qdrift-prec``); the fixed (alpha, gamma) grid exists for LLaMA-2-7B.
+QDrift is the ``qdrift-prec`` run (per-layer mixture set by ``--mix-rule prec``); the fixed (alpha, gamma) grid exists for LLaMA-2-7B.
 
 ``delta-vs-obr`` (all models)
     Test perplexity of QDrift and of the pure asymmetric target (1, 0),
     relative to OBR, for every row of the main table.
 
 ``alpha-profiles`` (LLaMA-2-7B)
-    Validation PPL / OBR along the fixed-alpha grid, with QDrift's derived
-    mixture placed at its mean alpha.
+    Validation PPL / OBR along the fixed-alpha grid, with QDrift's
+    per-layer mixture placed at its mean alpha.
 
 ``derived-mixture-vs-depth`` (all models)
-    The per-layer (alpha_l, gamma_l) QDrift derives, averaged per block.
+    The per-layer (alpha_l, gamma_l) QDrift uses, averaged per block.
 
 ``localization`` (LLaMA-2-7B, W4A4KV4 70%)
     Test-perplexity change against OBR when the pure asymmetric target is
@@ -102,7 +101,7 @@ def ppl_vs_sparsity(model: str, quant: str) -> None:
 
     Four curves: OBR ``(0, 0)``, the pure asymmetric target ``(1, 0)``, the best
     fixed grid point (lowest validation PPL on the gamma = 0 line) and QDrift
-    with its derived per-layer mixture.  The pure target crossing above OBR at
+    with its per-layer mixture.  The pure target crossing above OBR at
     high sparsity is the overfitting story.
     """
     pattern = re.compile(rf"_{quant}_s(\d+)_c128x1024_")
@@ -152,7 +151,7 @@ def ppl_vs_sparsity(model: str, quant: str) -> None:
                     color=S.SERIES[2])
     if all(r["prec"] is not None for r in rows):
         ax.plot(xs, [r["prec"] for r in rows], color=S.COMP_COLOR["drift"],
-                marker="o", label="QDrift (derived)")
+                marker="o", label="QDrift")
     ax.set_xlabel("sparsity $s$")
     ax.set_ylabel("WikiText-2 perplexity")
     ax.set_xticks(xs)
@@ -174,8 +173,8 @@ def alpha_profiles() -> None:
     (LLaMA-2-7B, the fixed-weight grid).
 
     One curve per setting: colour is the sparsity, line style the bit-width.
-    The filled marker is each curve's minimum; the star is QDrift's derived
-    mixture, placed at its mean alpha over the layers.
+    The filled marker is each curve's minimum; the star is QDrift's
+    per-layer mixture, placed at its mean alpha over the layers.
     """
     fig, axes = S.plt.subplots(
         1, len(PROFILE_MODELS), figsize=(3.6, 2.6), sharey=True, squeeze=False
@@ -217,7 +216,7 @@ def alpha_profiles() -> None:
         ax.set_xlabel(r"asymmetric weight $\alpha$ ($\gamma=0$)")
         S.panel_label(ax, MODEL_TITLE[model])
     axes[0][0].set_ylabel("validation PPL / OBR")
-    handles[r"QDrift, derived (mean $\alpha$)"] = S.plt.Line2D(
+    handles[r"QDrift (mean $\alpha$)"] = S.plt.Line2D(
         [], [], color=S.MUTED, marker="*", markersize=7, linestyle="none",
         markeredgecolor=S.INK_2, markeredgewidth=0.4)
     fig.legend(
@@ -242,7 +241,7 @@ def delta_vs_obr() -> None:
     """QDrift and the pure target (1, 0) against OBR, every main-table row.
 
     One panel per model on a shared log axis of test PPL / OBR; OBR is the line
-    at 1.  The filled circle is QDrift (derived mixture), labelled with its
+    at 1.  The filled circle is QDrift, labelled with its
     test-perplexity change; the hollow triangle is the pure asymmetric target.
     """
     runs = T.load_runs()
@@ -322,7 +321,7 @@ _BLOCK = re.compile(r"layers\.(\d+)\.")
 
 
 def derived_mixture_vs_depth() -> None:
-    """Per-block mean of the derived alpha_l (top) and gamma_l (bottom), one
+    """Per-block mean of alpha_l (top) and gamma_l (bottom), one
     column per model, one curve per setting."""
     fig, axes = S.plt.subplots(2, len(DEPTH_MODELS), figsize=(6.9, 3.4),
                                sharey="row", squeeze=False)
@@ -351,8 +350,8 @@ def derived_mixture_vs_depth() -> None:
     if not drawn:
         print("derived-mixture-vs-depth: no QDrift records with a mixture profile")
         return
-    axes[0][0].set_ylabel(r"derived $\alpha_\ell$")
-    axes[1][0].set_ylabel(r"derived $\gamma_\ell$")
+    axes[0][0].set_ylabel(r"$\alpha_\ell$")
+    axes[1][0].set_ylabel(r"$\gamma_\ell$")
     axes[0][0].set_ylim(0, 1.02)
     fig.legend(handles.values(), handles.keys(), loc="upper center",
                bbox_to_anchor=(0.5, -0.01), ncol=len(handles), frameon=False)

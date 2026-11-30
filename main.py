@@ -81,12 +81,12 @@ def _add_recipe_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--kv-grid", choices=("midrise", "midtread"), default=None, help="KV-cache grid (default: --grid)")
     parser.add_argument("--range", choices=("full", "clip"), default="clip")
     parser.add_argument("--quant", choices=("rtn", "gptq"), default="gptq")
-    parser.add_argument("--comp", choices=("none", "obr", "drift"), default="obr", help="calibration objective: obr=OBR (symmetric on the drifted input), drift=QDrift's mixture (per-layer weights derived by --mix-rule prec unless --mix-rule grid)")
+    parser.add_argument("--comp", choices=("none", "obr", "drift"), default="obr", help="calibration objective: obr=OBR (symmetric on the drifted input), drift=QDrift's mixture (per-layer weights set by --mix-rule prec unless --mix-rule grid)")
     parser.add_argument("--mix-asym", type=float, default=None, help="drift, --mix-rule grid: weight alpha of the asymmetric target E||W_hat X_hat - W X||^2 (default 1; 1 with --mix-clean 0 = the pure asymmetric target)")
     parser.add_argument("--mix-clean", type=float, default=None, help="drift, --mix-rule grid: weight gamma of the clean-input target E||W_hat X - W X||^2; the symmetric target gets 1 - alpha - gamma (default 0; 0, 0 = OBR)")
     parser.add_argument("--mix-blocks", type=_block_range, default=None, help="drift, --mix-rule grid: apply the mixture only to decoder blocks FIRST-LAST (inclusive); OBR (0, 0) elsewhere. Localization ablation")
     parser.add_argument("--mix-modules", choices=("all", "attn", "mlp_in", "mlp_out"), default="all", help="drift, --mix-rule grid: apply the mixture only to attn (q/k/v/o), mlp_in (gate/up) or mlp_out (down); OBR (0, 0) elsewhere")
-    parser.add_argument("--mix-rule", choices=("prec", "grid"), default=None, help="drift: prec (default) = derive each layer group's (alpha, gamma) from its calibration statistics, alpha = eps / (s + eps) (docs/mix-prec.md); grid = one global --mix-asym/--mix-clean point (the grid search and the ablations)")
+    parser.add_argument("--mix-rule", choices=("prec", "grid"), default=None, help="drift: prec (default) = alpha = 1 - l / (L - 1) for block l of L (a depth schedule), and gamma = (1 - alpha) times the Ledoit-Wolf intensity from each layer group's calibration statistics (docs/mix-decay.md); grid = one global --mix-asym/--mix-clean point (the grid search and the ablations)")
     parser.add_argument("--rotation", choices=("hadamard", "none"), default="hadamard", help="hadamard=fast global Hadamard; none=identity")
     parser.add_argument("--nsamples", type=int, default=128)
     parser.add_argument("--seqlen", type=int, default=2048)
@@ -133,8 +133,8 @@ def _add_benchmark_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def _mixture(args: argparse.Namespace) -> dict:
-    """QDrift's mixture settings.  ``--comp drift`` derives the per-layer
-    weights (``prec``) unless ``--mix-rule grid`` is given; grid weights are
+    """QDrift's mixture settings.  ``--comp drift`` sets the per-layer
+    weights by ``prec`` unless ``--mix-rule grid`` is given; grid weights are
     never selected implicitly, so a ``--mix-asym 1 --mix-clean 0`` command
     without ``--mix-rule grid`` fails instead of silently becoming ``prec``."""
     explicit = (

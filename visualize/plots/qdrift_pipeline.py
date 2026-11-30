@@ -8,8 +8,8 @@ compresses one linear layer.
     receives the drifted input X_hat instead of the clean input X; the deployed
     model should still produce W X.
 (b) QDrift for layer l: three reconstruction targets, weighted (alpha_l, beta_l,
-    gamma_l) derived from the layer's own calibration statistics (a trust region
-    for alpha_l, Ledoit-Wolf shrinkage for gamma_l), merge into one quadratic with the pair (H_mix, T); the mask and OBR's
+    gamma_l) (a depth schedule for alpha_l, Ledoit-Wolf shrinkage on the
+    calibration statistics for gamma_l), merge into one quadratic with the pair (H_mix, T); the mask and OBR's
     two stages with GPTQ then run unchanged on that pair, and the compressed layer
     becomes part of the prefix of layer l+1.  Orange marks what QDrift changes,
     blue what OBR already does.
@@ -132,7 +132,7 @@ def solver(ax) -> None:
     y0, h = 0.0, 15.0
     # Three targets.
     rbox(ax, 0, y0, 30, h, NEW, NEW_FILL)
-    text(ax, 15, y0 + h - 2.0, r"\textbf{three targets}, derived weights", size=7.5)
+    text(ax, 15, y0 + h - 2.0, r"\textbf{three targets}, per-layer weights", size=7.5)
     rows = ((r"$\alpha_\ell$", r"$\|\hat w\hat X-wX\|^2$", r"asymmetric"),
             (r"$\beta_\ell$", r"$\|\hat w\hat X-w\hat X\|^2$", r"symmetric (OBR)"),
             (r"$\gamma_\ell$", r"$\|\hat wX-wX\|^2$", r"clean input"))
