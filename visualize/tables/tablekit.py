@@ -33,13 +33,15 @@ RESULTS_V2 = ROOT / "results" / "v2"
 # Runs of the mask-source and quantization-backend tables.  They differ from the main
 # runs in fields that load_runs does not key on, so they live in their own folder.
 RESULTS_TABLES = ROOT / "results" / "v2_tables"
+# Paired OBR/QDrift compressions on otherwise idle GPUs, for compression time only.  Records
+# are added after their logs have been checked for other load.  They have no perplexity
+# and the same names as the main runs, so they live in their own folder.
+RESULTS_TIMING = ROOT / "results" / "v2_timing"
 
 # Printed for a result that has not been measured yet.
 PENDING = "--"
 # Calibration seeds of the seed study; a mean is shown only when all of them are in.
 SEEDS = (0, 1, 42)
-# Compression times are shown only after the runs have been checked for GPU sharing.
-TIMING_CHECKED = False
 
 TAG_RE = re.compile(r"^qdrift-a(?P<alpha>[0-9.]+)c(?P<gamma>[0-9.]+)$")
 # QDrift, with the per-layer mixture of --mix-rule prec (the default).
@@ -100,6 +102,17 @@ def load_runs(folder: Path | str = RESULTS_V2) -> dict[tuple, dict[str, dict]]:
         store_tag = tag if seed == 42 else f"{tag}@{seed}"
         runs.setdefault(key, {})[store_tag] = record
     return runs
+
+
+def compress_times(model: str, bits: str, pattern: str) -> tuple[float, float] | None:
+    """``(OBR, QDrift)`` compression seconds of a timing pair, or ``None`` if one is missing."""
+    times = {}
+    for path in sorted(RESULTS_TIMING.glob("*.json")):
+        record = json.loads(path.read_text(encoding="utf-8"))
+        key = (record["model"], f"W{record['wbits']}A{record['abits']}", record["pattern"])
+        if key == (model, bits, pattern):
+            times[record["calibration"]] = record["compress_s"]
+    return (times["seq"], times[PREC_TAG]) if {"seq", PREC_TAG} <= times.keys() else None
 
 
 def _val(record: dict) -> float:

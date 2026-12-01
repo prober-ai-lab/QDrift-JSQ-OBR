@@ -352,7 +352,7 @@ def target_roles(runs) -> tuple[str, str]:
 
 
 # --------------------------------------------------------------------------- #
-# compression time -- OBR vs selected QDrift wall-clock, from logged compress_s
+# compression time -- OBR vs selected QDrift wall-clock, from the paired timing runs
 # --------------------------------------------------------------------------- #
 COMPRESS_SPEC = [
     (model, bits, pattern)
@@ -361,32 +361,20 @@ COMPRESS_SPEC = [
 ]
 
 
-def compression_time(runs) -> tuple[str, str]:
-    """OBR vs QDrift compression wall-clock (one run each)."""
+def compression_time(_runs) -> tuple[str, str]:
+    """OBR vs QDrift compression wall-clock (one paired run each)."""
     blocks: list[list[str]] = []
     for model, bits, pattern in COMPRESS_SPEC:
-        tags = runs.get((model, bits, pattern, CALIB))
-        if not tags:
-            continue
-        obr, _, _ = T.select(tags)
-        qd = T.qdrift_of(tags)
-        if obr is None or not obr.get("compress_s"):
-            print(f"  skip compress row {model} {bits} {pattern}: no OBR compress_s")
-            continue
         if not blocks or blocks[-1][0].split(" & ")[0] != MODEL_DISP[model]:
             blocks.append([])
-        o, q = obr["compress_s"], (qd or {}).get("compress_s")
-        if not T.TIMING_CHECKED or not q:
-            print(f"  pending compress row {model} {bits} {pattern}: timing not checked")
-            blocks[-1].append(" & ".join([MODEL_DISP[model], _setting_label(bits, pattern),
-                                          f"{o / 60:.0f}", T.PENDING, T.PENDING]))
-            continue
-        blocks[-1].append(" & ".join([
-            MODEL_DISP[model], _setting_label(bits, pattern),
-            f"{o / 60:.0f}", f"{q / 60:.0f}", f"${q / o:.2f}\\times$",
-        ]))
-    if not blocks:
-        raise SystemExit("compression_time: no paired compress_s found")
+        pair = T.compress_times(model, bits, pattern)
+        if pair is None:
+            print(f"  pending compress row {model} {bits} {pattern}")
+            cells = [T.PENDING] * 3
+        else:
+            o, q = pair
+            cells = [f"{o / 60:.0f}", f"{q / 60:.0f}", f"${q / o:.2f}\\times$"]
+        blocks[-1].append(" & ".join([MODEL_DISP[model], _setting_label(bits, pattern), *cells]))
     header = r"Model & Setting & OBR (min) & QDrift (min) & ratio"
     return "compression_time", _render("ll" + "c" * 3, header, blocks)
 

@@ -288,22 +288,17 @@ def zeroshot_numbers(n: Numbers, runs) -> None:
     n["zs/chance"] = f"{sum(chance[t] for t in TASKS) / len(TASKS):.0f}"
 
 
-def time_numbers(n: Numbers, runs) -> None:
+def time_numbers(n: Numbers) -> None:
     ratios, complete = [], True
     for model, bits, pattern in P.COMPRESS_SPEC:
-        tags = runs.get((model, bits, pattern, P.CALIB)) or {}
-        obr, _, _ = T.select(tags)
-        sel = T.qdrift_of(tags)
-        if obr is None or not obr.get("compress_s"):
-            continue
-        o, q = obr["compress_s"], (sel or {}).get("compress_s")
         base = f"{model}/{setting_id(bits, pattern)}/time"
-        n[f"{base}/obr"] = f"{o / 60:.0f}"
-        if not T.TIMING_CHECKED or not q:
+        pair = T.compress_times(model, bits, pattern)
+        if pair is None:
             complete = False
-            n.pending(base, "qd", "ratio")
+            n.pending(base, "obr", "qd", "ratio")
             continue
-        n[f"{base}/qd"] = f"{q / 60:.0f}"
+        o, q = pair
+        n[f"{base}/obr"], n[f"{base}/qd"] = f"{o / 60:.0f}", f"{q / 60:.0f}"
         n[f"{base}/ratio"] = f"{q / o:.1f}"
         ratios.append(round(q / o, 1))
     if complete and ratios:
@@ -562,7 +557,7 @@ def collect() -> Numbers:
     main_numbers(n, runs)
     seed_numbers(n, runs)
     zeroshot_numbers(n, runs)
-    time_numbers(n, runs)
+    time_numbers(n)
     ablation_numbers(n, runs)
     table_numbers(n)
     drift_numbers(n)
