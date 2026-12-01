@@ -32,7 +32,7 @@ Keys are ``/``-separated; ``<m>`` is a model id (``llama2-7b``, ``llama3.1-8b``,
     <m>/<s>/zs/retain                                 best avg / FP16 avg, %
     <m>/fp16/zs/<task>                                FP16 dense reference
     <m>/<s>/time/{obr,qd,ratio}                       compression minutes, QDrift / OBR
-    zs/{obr-avg-wins,settings}                        settings where OBR has the higher avg
+    zs/[<m>/]{obr-avg-wins,settings}                  settings where OBR has the higher avg
     zs/obr-avg-wins-lt1                               ... of which by less than one point
     zs/chance                                         chance level of the six-task average
     time/ratio-{min,max}                              range of the compression-time ratio
@@ -213,6 +213,7 @@ def zeroshot_numbers(n: Numbers, runs) -> None:
             for key in TASKS + ["avg"]:
                 n[f"{model}/fp16/zs/{key}"] = f"{fp16[model][key]:.1f}"
     obr_wins = obr_wins_lt1 = settings = 0
+    per_model = {model: [0, 0, True] for model in P.MODEL_DISP}  # OBR wins, settings, complete
     complete, missing = True, set()  # missing: setting groups without every zero-shot result
     group = defaultdict(lambda: {"red": [], "wins": 0, "pairs": 0, "abs-llama2": []})
     for model, bits, pattern in P.MAIN_SPEC:
@@ -224,7 +225,7 @@ def zeroshot_numbers(n: Numbers, runs) -> None:
         oz, sz = obr.get("zeroshot"), (sel or {}).get("zeroshot")
         base = f"{model}/{setting_id(bits, pattern)}/zs"
         if not oz or not sz:
-            complete = False
+            complete = per_model[model][2] = False
             sid = setting_id(bits, pattern)
             missing.add("4to8" if "4to8" in sid else sid)
             for key in TASKS + ["avg"]:
@@ -256,7 +257,14 @@ def zeroshot_numbers(n: Numbers, runs) -> None:
         settings += 1
         oa, sa = round(float(oz["avg"]), 1), round(float(sz["avg"]), 1)
         obr_wins += oa > sa
+        per_model[model][0] += oa > sa
+        per_model[model][1] += 1
         obr_wins_lt1 += sa < oa < sa + 1.0
+    for model, (wins, count, done) in per_model.items():
+        if done and count:
+            n[f"zs/{model}/obr-avg-wins"], n[f"zs/{model}/settings"] = f"{wins}", f"{count}"
+        else:
+            n.pending(f"zs/{model}", "obr-avg-wins", "settings")
     if complete:
         n["zs/obr-avg-wins"], n["zs/settings"] = f"{obr_wins}", f"{settings}"
         n["zs/obr-avg-wins-lt1"] = f"{obr_wins_lt1}"
