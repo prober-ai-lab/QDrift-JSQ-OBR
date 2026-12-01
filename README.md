@@ -61,8 +61,8 @@ masks**, the only sparse layout that INT4 sparse tensor cores execute. It costs 
 
 ## Highlights
 
-> **Not final yet:** the compression times and the LLaMA-2-13B zero-shot results have not been
-> measured with the depth schedule, so they are left out below.
+> **Not final yet:** the compression times have not been measured with the depth schedule, so they
+> are left out below.
 
 WikiText-2 test perplexity (lower is better). Calibration is 128 × 1024 tokens from WikiText-2,
 with a SparseGPT mask and GPTQ on the late half:
@@ -85,8 +85,9 @@ with a SparseGPT mask and GPTQ on the late half:
   setting pairs (LLaMA-2-7B, LLaMA-3.1-8B, LLaMA-2-13B), and in every seed of the seed study
   (LLaMA-2-7B and LLaMA-3.1-8B).
 - **Zero-shot.** Zero-shot accuracy does not follow perplexity. OBR has the higher six-task average
-  in 6 of 7 LLaMA-2-7B settings and 5 of 7 LLaMA-3.1-8B settings. QDrift is ahead on LLaMA-2-7B at
-  W2A16 50% and on LLaMA-3.1-8B at W4A4KV4 60% and pairwise 4:8. Calibration and perplexity both
+  in 16 of 21 settings: 6 of 7 on LLaMA-2-7B, 5 of 7 on LLaMA-3.1-8B and 5 of 7 on LLaMA-2-13B.
+  QDrift is ahead on LLaMA-2-7B at W2A16 50%, on LLaMA-3.1-8B at W4A4KV4 60% and pairwise 4:8, and
+  on LLaMA-2-13B at W4A4KV4 70% and W2A16 50%. Calibration and perplexity both
   use WikiText-2, so part of the gain may be specific to it; we did not test this.
 - **Kernels.** On an RTX 4090, the pairwise 4:8 sparse INT4 GEMM is 1.14–1.34× faster than dense
   INT4 at prefill and 1.87–3.05× faster at decode.
