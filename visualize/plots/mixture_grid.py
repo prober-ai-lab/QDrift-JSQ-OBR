@@ -15,7 +15,7 @@ QDrift is the ``qdrift-prec`` run (per-layer mixture set by ``--mix-rule prec``)
     Validation PPL / OBR along the fixed-alpha grid, with QDrift's
     per-layer mixture placed at its mean alpha.
 
-``derived-mixture-vs-depth`` (all models)
+``mixture-vs-depth`` (all models)
     The per-layer (alpha_l, gamma_l) QDrift uses, averaged per block.
 
 ``localization`` (LLaMA-2-7B, W4A4KV4 70%)
@@ -88,12 +88,14 @@ def load_points(model: str, setting: str, calib: str = "c128x1024") -> list[dict
     return list(points.values())
 
 
-def _prec_record(model: str, setting: str) -> dict | None:
+def _prec_record(model: str, setting: str, need_ppl: bool = True) -> dict | None:
+    """QDrift's seed-42 record; the mixture weights do not need a perplexity."""
     path = RESULTS_V2 / f"{model}_obr_{setting}_c128x1024_{T.PREC_TAG}_seed42.json"
     if not path.exists():
         return None
     record = json.loads(path.read_text(encoding="utf-8"))
-    return record if (record.get("ppl") or {}).get("wikitext2") is not None else None
+    has_ppl = (record.get("ppl") or {}).get("wikitext2") is not None
+    return record if has_ppl or not need_ppl else None
 
 
 def ppl_vs_sparsity(model: str, quant: str) -> None:
@@ -262,13 +264,16 @@ def delta_vs_obr() -> None:
             tags = runs.get((model, bits, pattern, P.CALIB))
             obr, pure, _ = T.select(tags) if tags else (None, None, None)
             sel = T.qdrift_of(tags) if tags else None
-            if obr is None or sel is None:
+            if obr is None:
                 continue
             base = obr["ppl"]["wikitext2"]
             if pure is not None:
                 ratio = pure["ppl"]["wikitext2"] / base
                 ax.plot(x, ratio, marker="^", markersize=5, linestyle="none",
                         markerfacecolor="white", color=S.MUTED)
+            if sel is None:
+                print(f"  pending delta-vs-obr point {model} {bits} {pattern}")
+                continue
             ratio = sel["ppl"]["wikitext2"] / base
             ax.plot(x, ratio, marker="o", markersize=5, linestyle="none",
                     color=S.COMP_COLOR["drift"])
@@ -312,7 +317,7 @@ def delta_vs_obr() -> None:
 
 
 # Activation and KV bits act only at evaluation: the calibration pass sees the
-# same compressed prefix at W4A4KV4 and W4A16, so both derive the same mixture
+# same compressed prefix at W4A4KV4 and W4A16, so both use the same mixture
 # (the W4A16 rows are therefore not drawn separately).
 DEPTH_SETTINGS = (("w4a4_s50", "W4 50%"), ("w4a4_s60", "W4 60%"), ("w4a4_s70", "W4 70%"),
                   ("w4a4_4to8p-obs", "W4 pairwise 4:8"), ("w2a16_s50", "W2 g128 50%"))
@@ -320,7 +325,7 @@ DEPTH_MODELS = ("llama2-7b", "llama3.1-8b", "llama2-13b")
 _BLOCK = re.compile(r"layers\.(\d+)\.")
 
 
-def derived_mixture_vs_depth() -> None:
+def mixture_vs_depth() -> None:
     """Per-block mean of alpha_l (top) and gamma_l (bottom), one
     column per model, one curve per setting."""
     fig, axes = S.plt.subplots(2, len(DEPTH_MODELS), figsize=(6.9, 3.4),
@@ -329,7 +334,7 @@ def derived_mixture_vs_depth() -> None:
     drawn = False
     for col, model in enumerate(DEPTH_MODELS):
         for i, (setting, label) in enumerate(DEPTH_SETTINGS):
-            record = _prec_record(model, setting)
+            record = _prec_record(model, setting, need_ppl=False)
             if record is None or T.mean_mix(record) is None:
                 continue
             per_block: dict[int, list[tuple[float, float]]] = {}
@@ -348,14 +353,14 @@ def derived_mixture_vs_depth() -> None:
         S.panel_label(axes[0][col], P.MODEL_DISP[model])
         axes[1][col].set_xlabel("decoder block")
     if not drawn:
-        print("derived-mixture-vs-depth: no QDrift records with a mixture profile")
+        print("mixture-vs-depth: no QDrift records with a mixture profile")
         return
     axes[0][0].set_ylabel(r"$\alpha_\ell$")
     axes[1][0].set_ylabel(r"$\gamma_\ell$")
     axes[0][0].set_ylim(0, 1.02)
     fig.legend(handles.values(), handles.keys(), loc="upper center",
                bbox_to_anchor=(0.5, -0.01), ncol=len(handles), frameon=False)
-    S.save(fig, "results__mixture_prec__all__derived-mixture-vs-depth")
+    S.save(fig, "results__mixture_prec__all__mixture-vs-depth")
 
 
 LOCALIZATION_ORDER = (

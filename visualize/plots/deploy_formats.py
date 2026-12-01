@@ -45,9 +45,9 @@ def main() -> None:
                 x = i + (j - (len(P.FORMATS) - 1) / 2) * width
                 record = P.load_format(model, fmt, batch)
                 if record is None:
-                    # Out of memory on the 24 GB card: the model was benchmarked, this
-                    # format at this batch did not fit (FP16 13B; W4A16 13B at batch 16).
-                    if any(P.load_format(model, f, 1) for f, _ in P.FORMATS):
+                    # Only the known out-of-memory cases are marked; any other missing
+                    # record has not been measured yet and leaves a gap.
+                    if (model, fmt, batch) in P.OOM:
                         ax.annotate("OOM", (x, 0), xytext=(0, 2), textcoords="offset points",
                                     ha="center", va="bottom", fontsize=5, rotation=90,
                                     color=S.INK_2)

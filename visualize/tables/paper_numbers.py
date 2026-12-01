@@ -22,6 +22,7 @@ Keys are ``/``-separated; ``<m>`` is a model id (``llama2-7b``, ``llama3.1-8b``,
                                                       best fixed grid point (validation-selected)
     llama2-7b/<s>/grid-share                          (OBR - QDrift) / (OBR - grid), % of test PPL
     grid-share-{min,max}, grid-runs-{min,max}         over the 7B settings
+    grid-{qd-wins,grid-wins,settings}                 7B settings where each has the lower test PPL
     <m>/<s>/seed/{obr-mean,obr-sd,qd-mean,qd-sd,delta,gap,gap-ratio}
     seed/min-gap-ratio                                smallest gap / larger sd over the seed rows
     <m>/<s>/zs/<task>/{obr,qd,diff}                   zero-shot accuracy (1 dp), diff signed
@@ -54,6 +55,11 @@ Keys are ``/``-separated; ``<m>`` is a model id (``llama2-7b``, ``llama3.1-8b``,
     gemm/{prefill,decode}-{min,max}
     deploy/<m>/<fmt>/{weights,peak,prefill,decode,thr16}   deployment format (GB, ms, tokens/s)
     deploy/<m>/<fmt>/{mem-ratio,prefill-speedup,decode-speedup,thr16-speedup}  against FP16
+    masks/<s>/<source>/{obr,qd,delta}                 mask sources (LLaMA-2-7B)
+    backends/<s>/<backend>/{obr,asym,qd}              quantization backends (LLaMA-2-7B)
+
+A known key whose result has not been measured yet is ``--`` (``T.PENDING``).  A range,
+count or mean is ``--`` until every run behind it has a result.
 
 Signed values carry ``\\ensuremath{-}`` / ``\\ensuremath{+}`` so they work in text and
 math; no value contains ``\\%``.
@@ -103,6 +109,11 @@ class Numbers:
             raise SystemExit(f"duplicate number key {key}")
         self.values[key] = value if isinstance(value, str) else f"{value}"
 
+    def pending(self, base: str, *names: str) -> None:
+        """Keys that exist but whose result has not been measured yet."""
+        for name in names:
+            self[f"{base}/{name}" if base else name] = T.PENDING
+
     def ppl(self, key: str, record: dict) -> None:
         self[key] = f"{record['ppl']['wikitext2']:.2f}"
         self[f"{key}-val"] = f"{T._val(record):.2f}"
@@ -110,6 +121,7 @@ class Numbers:
 
 def main_numbers(n: Numbers, runs) -> None:
     model_deltas, overfit_s50, grid_share, grid_runs = defaultdict(list), [], [], []
+    missing: set[str] = set()  # models with a main row that has no QDrift perplexity yet
     for model, bits, pattern in P.MAIN_SPEC + [s for s in P.OVERFIT_SPEC if s not in P.MAIN_SPEC]:
         tags = runs.get((model, bits, pattern, P.CALIB))
         if not tags:
@@ -124,7 +136,12 @@ def main_numbers(n: Numbers, runs) -> None:
             n[f"{base}/pure-abs"] = f"{abs(T.delta_vs_obr(pure, obr)):.1f}"
             if (bits, pattern) == ("W4A4", "s50"):
                 overfit_s50.append(abs(T.delta_vs_obr(pure, obr)))
-        if (model, bits, pattern) not in P.MAIN_SPEC or sel is None:
+        if (model, bits, pattern) not in P.MAIN_SPEC:
+            continue
+        if sel is None:
+            missing.add(model)
+            n.pending(base, "qd", "qd-val", "qd-delta", "qd-red", "qd-abs",
+                      "mean-alpha", "mean-gamma", "mean-mix")
             continue
         n.ppl(f"{base}/qd", sel)
         delta = T.delta_vs_obr(sel, obr)
@@ -147,33 +164,44 @@ def main_numbers(n: Numbers, runs) -> None:
             grid_share.append(100 * (o - q) / (o - g))
             grid_runs.append(T.grid_size(tags))
             n[f"{base}/grid-share"] = f"{grid_share[-1]:.0f}"
-    if grid_share:
+    if "llama2-7b" in missing:
+        n.pending("", "grid-share-min", "grid-share-max", "grid-runs-min", "grid-runs-max",
+                  "grid-qd-wins", "grid-grid-wins", "grid-settings")
+    elif grid_share:
         n["grid-share-min"], n["grid-share-max"] = f"{min(grid_share):.0f}", f"{max(grid_share):.0f}"
         n["grid-runs-min"], n["grid-runs-max"] = f"{min(grid_runs)}", f"{max(grid_runs)}"
-    for model, deltas in model_deltas.items():
+        n["grid-qd-wins"] = f"{sum(s > 100 for s in grid_share)}"
+        n["grid-grid-wins"] = f"{sum(s < 100 for s in grid_share)}"
+        n["grid-settings"] = f"{len(grid_share)}"
+    for model in P.MODEL_DISP:
+        deltas = model_deltas[model]
+        if model in missing:
+            n.pending(model, "qd-delta-min", "qd-delta-max")
+            continue
         n[f"{model}/qd-delta-min"], n[f"{model}/qd-delta-max"] = signed(min(deltas)), signed(max(deltas))
     n["overfit/w4a4-s50/max-abs"] = f"{max(overfit_s50):.1f}"
 
 
 def seed_numbers(n: Numbers, runs) -> None:
-    ratios = []
+    ratios, complete = [], True
     for model, bits, pattern in P.SEED_SPEC:
         tags = runs[(model, bits, pattern, P.CALIB)]
         obr_seeds = T.seeds_of(tags, "seq") or T.seeds_of(tags, "qdrift-a0c0")
         qd_seeds = T.seeds_of(tags, T.PREC_TAG)
-        if len(obr_seeds) < 2 or len(qd_seeds) < 2:
-            continue
         om, osd = T.mean_sd(obr_seeds)
-        sm, ssd = T.mean_sd(qd_seeds)
         base = f"{model}/{setting_id(bits, pattern)}/seed"
         n[f"{base}/obr-mean"], n[f"{base}/obr-sd"] = f"{om:.2f}", f"{osd:.2f}"
+        if len(qd_seeds) != len(T.SEEDS):
+            complete = False
+            n.pending(base, "qd-mean", "qd-sd", "delta", "gap", "gap-ratio")
+            continue
+        sm, ssd = T.mean_sd(qd_seeds)
         n[f"{base}/qd-mean"], n[f"{base}/qd-sd"] = f"{sm:.2f}", f"{ssd:.2f}"
         n[f"{base}/delta"] = signed(100 * (sm - om) / om)
         n[f"{base}/gap"] = f"{om - sm:.2f}"
         n[f"{base}/gap-ratio"] = f"{(om - sm) / max(osd, ssd):.1f}"
         ratios.append((om - sm) / max(osd, ssd))
-    if ratios:
-        n["seed/min-gap-ratio"] = f"{min(ratios):.1f}"
+    n["seed/min-gap-ratio"] = f"{min(ratios):.1f}" if complete else T.PENDING
 
 
 def zeroshot_numbers(n: Numbers, runs) -> None:
@@ -185,6 +213,7 @@ def zeroshot_numbers(n: Numbers, runs) -> None:
             for key in TASKS + ["avg"]:
                 n[f"{model}/fp16/zs/{key}"] = f"{fp16[model][key]:.1f}"
     obr_wins = obr_wins_lt1 = settings = 0
+    complete, missing = True, set()  # missing: setting groups without every zero-shot result
     group = defaultdict(lambda: {"red": [], "wins": 0, "pairs": 0, "abs-llama2": []})
     for model, bits, pattern in P.MAIN_SPEC:
         tags = runs.get((model, bits, pattern, P.CALIB))
@@ -192,12 +221,17 @@ def zeroshot_numbers(n: Numbers, runs) -> None:
             continue
         obr, _, _ = T.select(tags)
         sel = T.qdrift_of(tags)
-        if sel is None:
-            continue
-        oz, sz = obr.get("zeroshot"), sel.get("zeroshot")
-        if not oz or not sz:
-            continue
+        oz, sz = obr.get("zeroshot"), (sel or {}).get("zeroshot")
         base = f"{model}/{setting_id(bits, pattern)}/zs"
+        if not oz or not sz:
+            complete = False
+            sid = setting_id(bits, pattern)
+            missing.add("4to8" if "4to8" in sid else sid)
+            for key in TASKS + ["avg"]:
+                n[f"{base}/{key}/obr"] = f"{float(oz[key]):.1f}" if oz else T.PENDING
+                n.pending(f"{base}/{key}", "qd", "diff")
+            n.pending(base, "wins", "min-diff", "max-diff", "max-abs", "min-abs", "retain")
+            continue
         diffs = []
         for key in TASKS + ["avg"]:
             oa, sa = round(float(oz[key]), 1), round(float(sz[key]), 1)
@@ -223,9 +257,15 @@ def zeroshot_numbers(n: Numbers, runs) -> None:
         oa, sa = round(float(oz["avg"]), 1), round(float(sz["avg"]), 1)
         obr_wins += oa > sa
         obr_wins_lt1 += sa < oa < sa + 1.0
-    n["zs/obr-avg-wins"], n["zs/settings"] = f"{obr_wins}", f"{settings}"
-    n["zs/obr-avg-wins-lt1"] = f"{obr_wins_lt1}"
+    if complete:
+        n["zs/obr-avg-wins"], n["zs/settings"] = f"{obr_wins}", f"{settings}"
+        n["zs/obr-avg-wins-lt1"] = f"{obr_wins_lt1}"
+    else:
+        n.pending("zs", "obr-avg-wins", "settings", "obr-avg-wins-lt1")
     for gid in ("w4a4-s50", "w2a16-s50", "4to8"):
+        if gid in missing:
+            n.pending(f"zs/{gid}", "ppl-red-min", "ppl-red-max", "wins", "pairs", "max-abs-llama2")
+            continue
         g = group[gid]
         if not g["red"]:
             continue
@@ -241,20 +281,27 @@ def zeroshot_numbers(n: Numbers, runs) -> None:
 
 
 def time_numbers(n: Numbers, runs) -> None:
-    ratios = []
+    ratios, complete = [], True
     for model, bits, pattern in P.COMPRESS_SPEC:
         tags = runs.get((model, bits, pattern, P.CALIB)) or {}
         obr, _, _ = T.select(tags)
         sel = T.qdrift_of(tags)
-        if obr is None or sel is None or not obr.get("compress_s") or not sel.get("compress_s"):
+        if obr is None or not obr.get("compress_s"):
             continue
-        o, q = obr["compress_s"], sel["compress_s"]
+        o, q = obr["compress_s"], (sel or {}).get("compress_s")
         base = f"{model}/{setting_id(bits, pattern)}/time"
-        n[f"{base}/obr"], n[f"{base}/qd"] = f"{o / 60:.0f}", f"{q / 60:.0f}"
+        n[f"{base}/obr"] = f"{o / 60:.0f}"
+        if not T.TIMING_CHECKED or not q:
+            complete = False
+            n.pending(base, "qd", "ratio")
+            continue
+        n[f"{base}/qd"] = f"{q / 60:.0f}"
         n[f"{base}/ratio"] = f"{q / o:.1f}"
         ratios.append(round(q / o, 1))
-    if ratios:
+    if complete and ratios:
         n["time/ratio-min"], n["time/ratio-max"] = f"{min(ratios):.1f}", f"{max(ratios):.1f}"
+    else:
+        n.pending("time", "ratio-min", "ratio-max")
 
 
 def ablation_numbers(n: Numbers, runs) -> None:
@@ -283,9 +330,12 @@ def ablation_numbers(n: Numbers, runs) -> None:
     sel = T.qdrift_of(obs)
     n.ppl("mask/score", score)
     n.ppl("mask/exact", obr)
-    n.ppl("mask/qd", sel)
     n["mask/mask-gain"] = f"{-T.delta_vs_obr(obr, score):.0f}"
-    n["mask/qd-delta"] = signed(T.delta_vs_obr(sel, obr))
+    if sel is None:
+        n.pending("mask", "qd", "qd-val", "qd-delta")
+    else:
+        n.ppl("mask/qd", sel)
+        n["mask/qd-delta"] = signed(T.delta_vs_obr(sel, obr))
 
     axis = (0.0, 0.25, 0.5)
     for pattern in ("s50", "s70"):
@@ -304,6 +354,22 @@ def ablation_numbers(n: Numbers, runs) -> None:
     for (model, bits, pattern, calib), tags in runs.items():
         if model == "llama2-7b" and calib != P.CALIB and "seq" in tags:
             n[f"calib/{calib}/{setting_id(bits, pattern)}/obr"] = f"{tags['seq']['ppl']['wikitext2']:.2f}"
+
+
+def table_numbers(n: Numbers) -> None:
+    """Tables A and B (mask sources, quantization backends), test perplexity."""
+    for bits, pattern in P.MASK_SOURCE_SETTINGS:
+        for source, _ in P.MASK_SOURCES:
+            base = f"masks/{setting_id(bits, pattern)}/{source}"
+            rec = P.mask_source_records(bits, pattern, source)
+            for key, record in rec.items():
+                n[f"{base}/{key}"] = P._test(record)
+            both = all(r is not None for r in rec.values())
+            n[f"{base}/delta"] = signed(T.delta_vs_obr(rec["qd"], rec["obr"])) if both else T.PENDING
+    for pattern in P.BACKEND_PATTERNS:
+        for backend, _ in P.BACKENDS:
+            for key, record in P.backend_records(pattern, backend).items():
+                n[f"backends/w4a4-{pattern}/{backend}/{key}"] = P._test(record)
 
 
 def drift_numbers(n: Numbers) -> None:
@@ -412,9 +478,12 @@ def efficiency_numbers(n: Numbers) -> None:
         base1, base16 = P.load_format(model, "fp16", 1), P.load_format(model, "fp16", 16)
         for fmt, _ in P.FORMATS:
             r1, r16 = P.load_format(model, fmt, 1), P.load_format(model, fmt, 16)
-            if r1 is None:
-                continue
             key = f"deploy/{model}/{fmt}"
+            if r1 is None:
+                if (model, fmt, 1) not in P.OOM:
+                    n.pending(key, "weights", "peak", "prefill", "decode", "thr16", "mem-ratio",
+                              "prefill-speedup", "decode-speedup", "thr16-speedup")
+                continue
             n[f"{key}/weights"] = f"{r1['memory']['weight_bytes'] / 1e9:.1f}"
             n[f"{key}/peak"] = f"{r1['memory']['peak_allocated_bytes'] / 1e9:.1f}"
             n[f"{key}/prefill"] = f"{r1['prefill']['p50_ms']:.0f}"
@@ -487,6 +556,7 @@ def collect() -> Numbers:
     zeroshot_numbers(n, runs)
     time_numbers(n, runs)
     ablation_numbers(n, runs)
+    table_numbers(n)
     drift_numbers(n)
     grid_numbers(n)
     feasible_numbers(n)

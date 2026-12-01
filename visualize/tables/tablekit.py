@@ -30,6 +30,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 TABLES = ROOT / "tables"
 RESULTS_V2 = ROOT / "results" / "v2"
+# Runs of the mask-source and quantization-backend tables.  They differ from the main
+# runs in fields that load_runs does not key on, so they live in their own folder.
+RESULTS_TABLES = ROOT / "results" / "v2_tables"
+
+# Printed for a result that has not been measured yet.
+PENDING = "--"
+# Calibration seeds of the seed study; a mean is shown only when all of them are in.
+SEEDS = (0, 1, 42)
+# Compression times are shown only after the runs have been checked for GPU sharing.
+TIMING_CHECKED = False
 
 TAG_RE = re.compile(r"^qdrift-a(?P<alpha>[0-9.]+)c(?P<gamma>[0-9.]+)$")
 # QDrift, with the per-layer mixture of --mix-rule prec (the default).

@@ -19,7 +19,10 @@ gamma) grid is run on LLaMA-2-7B only, where ``grid_vs_prec``, ``alpha_sweep``,
 Name -> paper table:
     main_results · grid_vs_prec · seed_robustness · alpha_sweep · mask_selection
     · gemm_efficiency · deploy_efficiency · alpha_gamma_grid · compression_time · asymmetric_overfit
-    · localization · zeroshot · zeroshot_full · target_roles
+    · localization · zeroshot · zeroshot_full · target_roles · mask_sources
+    · quant_backends_s50 · quant_backends_s70
+
+A QDrift result that has not been measured yet is printed as ``--`` (``T.PENDING``).
 """
 
 from __future__ import annotations
@@ -94,12 +97,17 @@ def main_results(runs) -> tuple[str, str]:
             continue
         obr, _, _ = T.select(tags)
         qd = T.qdrift_of(tags)
-        if obr is None or qd is None:
-            print(f"  skip main row {model} {bits} {pattern}: no OBR/QDrift pair")
+        if obr is None:
+            print(f"  skip main row {model} {bits} {pattern}: no OBR run")
             continue
         pairwise = pattern.startswith("4to8")
         setting = T.BITS_LABEL[bits] + _nm_label(pattern, " pairwise 4:8", " mixed 4:8")
         sparsity = "4:8" if pairwise else SPARSITY_DISP[pattern]
+        if qd is None:
+            print(f"  pending main row {model} {bits} {pattern}: no QDrift perplexity")
+            blocks.setdefault(model, []).append(" & ".join([
+                MODEL_DISP[model], setting, sparsity, T.ppl_cell(obr), T.PENDING, T.PENDING]))
+            continue
         better = "qd" if qd["ppl"]["wikitext2"] <= obr["ppl"]["wikitext2"] else "obr"
         row = " & ".join([
             MODEL_DISP[model], setting, sparsity,
@@ -130,10 +138,12 @@ def grid_vs_prec(runs) -> tuple[str, str]:
             continue
         obr, _, sel = T.select(tags)
         qd = T.qdrift_of(tags)
-        if obr is None or qd is None or sel is None:
-            print(f"  skip grid row {bits} {pattern}: no OBR/grid/prec triple")
+        if obr is None or sel is None:
+            print(f"  skip grid row {bits} {pattern}: no OBR/grid pair")
             continue
-        best = min((sel, qd), key=lambda r: r["ppl"]["wikitext2"])
+        if qd is None:
+            print(f"  pending grid row {bits} {pattern}: no QDrift perplexity")
+        best = None if qd is None else min((sel, qd), key=lambda r: r["ppl"]["wikitext2"])
 
         def cell(record):
             text = r"%s$_{(%+.1f\%%)}$" % (T.ppl_cell(record), T.delta_vs_obr(record, obr))
@@ -142,7 +152,8 @@ def grid_vs_prec(runs) -> tuple[str, str]:
         rows.append(" & ".join([
             _setting_label(bits, pattern), T.ppl_cell(obr),
             cell(sel), _sel_label(obr, sel), str(T.grid_size(tags)),
-            cell(qd), _mean_mix_cell(qd), "1",
+            T.PENDING if qd is None else cell(qd),
+            T.PENDING if qd is None else _mean_mix_cell(qd), "1",
         ]))
     header = (r"Setting & OBR & grid search & $(\alpha,\gamma)$ & runs "
               r"& QDrift & mean $(\alpha,\gamma)$ & runs")
@@ -167,16 +178,24 @@ def seed_robustness(runs) -> tuple[str, str]:
             continue
         obr_seeds = T.seeds_of(tags, "seq") or T.seeds_of(tags, "qdrift-a0c0")
         sel_seeds = T.seeds_of(tags, T.PREC_TAG)
-        if len(obr_seeds) < 2 or len(sel_seeds) < 2:
-            print(f"  skip seed row {model} {bits} {pattern}: <2 seeds")
+        if len(obr_seeds) != len(T.SEEDS):
+            print(f"  skip seed row {model} {bits} {pattern}: OBR seeds missing")
             continue
         om, osd = T.mean_sd(obr_seeds)
-        sm, ssd = T.mean_sd(sel_seeds)
         setting = f"{T.BITS_LABEL[bits]} {SPARSITY_DISP[pattern]}"
+        if len(sel_seeds) != len(T.SEEDS):
+            print(f"  pending seed row {model} {bits} {pattern}: {len(sel_seeds)} QDrift seeds")
+            rows.append(" & ".join([MODEL_DISP[model], setting, f"${om:.2f}\\pm{osd:.2f}$",
+                                    T.PENDING, T.PENDING]))
+            continue
+        sm, ssd = T.mean_sd(sel_seeds)
+        obr_text, qd_text = f"{om:.2f}\\pm{osd:.2f}", f"{sm:.2f}\\pm{ssd:.2f}"
+        if sm <= om:
+            qd_text = f"\\mathbf{{{qd_text}}}"
+        else:
+            obr_text = f"\\mathbf{{{obr_text}}}"
         rows.append(" & ".join([
-            MODEL_DISP[model], setting,
-            f"${om:.2f}\\pm{osd:.2f}$",
-            f"$\\mathbf{{{sm:.2f}\\pm{ssd:.2f}}}$",
+            MODEL_DISP[model], setting, f"${obr_text}$", f"${qd_text}$",
             f"${100 * (sm - om) / om:+.1f}\\%$",
         ]))
     header = r"Model & Setting & OBR & QDrift & vs OBR"
@@ -358,14 +377,17 @@ def compression_time(runs) -> tuple[str, str]:
             continue
         obr, _, _ = T.select(tags)
         qd = T.qdrift_of(tags)
-        if obr is None or qd is None:
-            continue
-        o, q = obr.get("compress_s"), qd.get("compress_s")
-        if not o or not q:
-            print(f"  skip compress row {model} {bits} {pattern}: no compress_s")
+        if obr is None or not obr.get("compress_s"):
+            print(f"  skip compress row {model} {bits} {pattern}: no OBR compress_s")
             continue
         if not blocks or blocks[-1][0].split(" & ")[0] != MODEL_DISP[model]:
             blocks.append([])
+        o, q = obr["compress_s"], (qd or {}).get("compress_s")
+        if not T.TIMING_CHECKED or not q:
+            print(f"  pending compress row {model} {bits} {pattern}: timing not checked")
+            blocks[-1].append(" & ".join([MODEL_DISP[model], _setting_label(bits, pattern),
+                                          f"{o / 60:.0f}", T.PENDING, T.PENDING]))
+            continue
         blocks[-1].append(" & ".join([
             MODEL_DISP[model], _setting_label(bits, pattern),
             f"{o / 60:.0f}", f"{q / 60:.0f}", f"${q / o:.2f}\\times$",
@@ -397,6 +419,8 @@ GEMM_US = [
 FORMATS = (("fp16", "FP16"), ("w4a16-s50", "W4A16"), ("w4a4-s50", "W4A4KV4"),
            ("w4a4-4to8p", "W4A4KV4 pairwise 4:8"))
 BENCH = T.ROOT / "results" / "benchmarks"
+# (model, format, batch) that do not fit on the 24 GB card; any other missing record is pending.
+OOM = {("llama2-13b", "fp16", 1), ("llama2-13b", "fp16", 16), ("llama2-13b", "w4a16-s50", 16)}
 
 
 def load_format(model: str, fmt: str, batch: int) -> dict | None:
@@ -415,15 +439,19 @@ def deploy_efficiency(_runs) -> tuple[str, str]:
         base1, base16 = load_format(model, "fp16", 1), load_format(model, "fp16", 16)
         for fmt, label in FORMATS:
             r1, r16 = load_format(model, fmt, 1), load_format(model, fmt, 16)
-            if r1 is None and fmt == "fp16" and load_format(model, "w4a4-s50", 1):
+            if r1 is None and (model, fmt, 1) in OOM:
                 rows.append(" & ".join([MODEL_DISP[model], label, r"\multicolumn{5}{c}{does not fit in 24 GB}"]))
                 continue
             if r1 is None:
+                print(f"  pending deploy row {model} {fmt}: no record")
+                rows.append(" & ".join([MODEL_DISP[model], label, *[T.PENDING] * 4,
+                                        "OOM" if (model, fmt, 16) in OOM else T.PENDING]))
                 continue
             dec = r1["decode"]["ms_per_token"]
             speed = "" if base1 is None or fmt == "fp16" else (
                 f" ({base1['decode']['ms_per_token'] / dec:.2f}$\\times$)")
-            thr = "--" if r16 is None else f"{r16['decode']['tokens_per_s']:.0f}"
+            thr = f"{r16['decode']['tokens_per_s']:.0f}" if r16 is not None else (
+                "OOM" if (model, fmt, 16) in OOM else T.PENDING)
             if r16 is not None and base16 is not None and fmt != "fp16":
                 thr += f" ({r16['decode']['tokens_per_s'] / base16['decode']['tokens_per_s']:.2f}$\\times$)"
             rows.append(" & ".join([
@@ -591,17 +619,21 @@ def _zeroshot_rows(runs, keep) -> list[list[str]]:
             continue
         obr, _, _ = T.select(tags)
         sel = T.qdrift_of(tags)
-        if obr is None or sel is None:
-            continue
-        oz, sz = obr.get("zeroshot"), sel.get("zeroshot")
-        if not oz or not sz:
-            print(f"  skip zeroshot row {model} {bits} {pattern}: no zeroshot")
+        oz, sz = (obr or {}).get("zeroshot"), (sel or {}).get("zeroshot")
+        if not oz:
+            print(f"  skip zeroshot row {model} {bits} {pattern}: no OBR zeroshot")
             continue
         pairwise = pattern.startswith("4to8")
         setting = T.BITS_LABEL[bits] + (_nm_label(pattern, " 4:8p", " 4:8m") if pairwise
                                          else f" {SPARSITY_DISP[pattern]}")
         ocells, scells = [], []
+        if not sz:
+            print(f"  pending zeroshot row {model} {bits} {pattern}: no QDrift zeroshot")
         for key, _ in ZEROSHOT_TASKS:
+            if not sz:
+                ocells.append(f"{float(oz[key]):.1f}")
+                scells.append(T.PENDING)
+                continue
             oa, sa = round(float(oz[key]), 1), round(float(sz[key]), 1)
             ocells.append(f"$\\mathbf{{{oa:.1f}}}$" if oa > sa else f"{oa:.1f}")
             scells.append(f"$\\mathbf{{{sa:.1f}}}$" if sa > oa else f"{sa:.1f}")
@@ -630,7 +662,93 @@ def zeroshot_full(runs) -> tuple[str, str]:
     return "zeroshot_full", _zeroshot_table(runs, lambda b, p: True)
 
 
+# --------------------------------------------------------------------------- #
+# Tables A and B -- mask sources and quantization backends (LLaMA-2-7B, seed 42)
+# --------------------------------------------------------------------------- #
+MASK_SOURCE_SETTINGS = (("W4A4", "s50"), ("W4A4", "s70"), ("W2A16", "s50"))
+MASK_SOURCES = (("magnitude", "Magnitude"), ("wanda", "Wanda"), ("sparsegpt", "SparseGPT"))
+BACKEND_PATTERNS = ("s50", "s70")
+BACKENDS = (("rtn", "RTN"), ("gptq", "GPTQ only"), ("two-stage", "OBR two-stage"))
+# Objective -> calibration tag: OBR (0, 0), the pure asymmetric target (1, 0), QDrift.
+OBJECTIVES = (("obr", "seq"), ("asym", "qdrift"), ("qd", T.PREC_TAG))
+
+
+def _table_record(bits: str, pattern: str, extra: str, tag: str) -> dict | None:
+    """One LLaMA-2-7B seed-42 run with a WikiText-2 perplexity.  ``extra`` is the part of
+    the run name that differs from the main run (empty: the main run itself)."""
+    folder = T.RESULTS_TABLES if extra else T.RESULTS_V2
+    middle = f"{extra}_" if extra else ""
+    path = folder / f"llama2-7b_obr_{bits.lower()}_{pattern}_{middle}c{CALIB}_{tag}_seed42.json"
+    if not path.exists():
+        return None
+    record = json.loads(path.read_text(encoding="utf-8"))
+    return record if "wikitext2" in (record.get("ppl") or {}) else None
+
+
+def mask_source_records(bits: str, pattern: str, source: str) -> dict[str, dict | None]:
+    extra = "" if source == "sparsegpt" else source
+    return {key: _table_record(bits, pattern, extra, tag)
+            for key, tag in OBJECTIVES if key != "asym"}
+
+
+def backend_records(pattern: str, backend: str) -> dict[str, dict | None]:
+    extra = {"rtn": "rtn_stage1", "gptq": "stage1", "two-stage": ""}[backend]
+    return {key: _table_record("W4A4", pattern, extra, tag) for key, tag in OBJECTIVES}
+
+
+def _test(record: dict | None) -> str:
+    return T.PENDING if record is None else f"{record['ppl']['wikitext2']:.2f}"
+
+
+def mask_sources(_runs) -> tuple[str, str]:
+    """Table B -- OBR and QDrift with three mask criteria (test perplexity)."""
+    blocks = []
+    for bits, pattern in MASK_SOURCE_SETTINGS:
+        rows = []
+        for i, (source, label) in enumerate(MASK_SOURCES):
+            rec = mask_source_records(bits, pattern, source)
+            obr, qd = rec["obr"], rec["qd"]
+            cells, delta = [_test(obr), _test(qd)], T.PENDING
+            if obr is None or qd is None:
+                print(f"  pending mask-source row {bits} {pattern} {source}")
+            else:
+                win = int(qd["ppl"]["wikitext2"] <= obr["ppl"]["wikitext2"])
+                cells[win] = _bold_if(cells[win], True)
+                delta = f"${T.delta_vs_obr(qd, obr):+.1f}\\%$"
+            rows.append(" & ".join([_setting_label(bits, pattern) if i == 0 else "",
+                                    label, *cells, delta]))
+        blocks.append(rows)
+    return "mask_sources", _render("llccc", r"Setting & Mask & OBR & QDrift & vs OBR", blocks)
+
+
+def _quant_backends(pattern: str) -> tuple[str, str]:
+    rows = []
+    for backend, label in BACKENDS:
+        rec = backend_records(pattern, backend)
+        if any(r is None for r in rec.values()):
+            print(f"  pending backend row {pattern} {backend}")
+            best = None
+        else:
+            best = min(rec, key=lambda k: rec[k]["ppl"]["wikitext2"])
+        rows.append(" & ".join([label, *(_bold_if(_test(r), k == best) for k, r in rec.items())]))
+    header = r"Backend & Symmetric $(0,0)$ & Asymmetric $(1,0)$ & QDrift"
+    return f"quant_backends_{pattern}", _render("lccc", header, [rows])
+
+
+def quant_backends_s50(_runs) -> tuple[str, str]:
+    """Table A, 50% -- three quantization backends on one first-stage solution."""
+    return _quant_backends("s50")
+
+
+def quant_backends_s70(_runs) -> tuple[str, str]:
+    """Table A, 70%."""
+    return _quant_backends("s70")
+
+
 BUILDERS = {
+    "mask_sources": mask_sources,
+    "quant_backends_s50": quant_backends_s50,
+    "quant_backends_s70": quant_backends_s70,
     "main_results": main_results,
     "grid_vs_prec": grid_vs_prec,
     "seed_robustness": seed_robustness,
