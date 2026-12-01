@@ -27,7 +27,7 @@ objective that compensation minimizes.
 
 OBR fits each layer to the input *drifted* by the already compressed prefix, so the drift it
 inherits is never corrected. Correcting that drift fully (the asymmetric, GPTAQ-style target)
-overfits the small calibration set. QDrift instead minimizes a constrained mixture of three
+can make the model worse: at 70% sparsity it does so on all three models. QDrift instead minimizes a constrained mixture of three
 targets:
 
 $$
@@ -61,30 +61,33 @@ masks**, the only sparse layout that INT4 sparse tensor cores execute. It costs 
 
 ## Highlights
 
-> **The QDrift numbers, mean weights, figures and compression-time ratios below were measured with
-> the previous `prec` rule, $\alpha=\varepsilon/(s+\varepsilon)$. They have not been rerun with the
-> depth schedule.**
+> **Not final yet:** the compression times and the LLaMA-2-13B zero-shot results have not been
+> measured with the depth schedule, so they are left out below.
 
 WikiText-2 test perplexity (lower is better). Calibration is 128 × 1024 tokens from WikiText-2,
 with a SparseGPT mask and GPTQ on the late half:
 
-| Model | Setting | OBR | QDrift | mean $(\alpha,\gamma)$ |
-|---|---|---:|---:|:---:|
-| LLaMA-2-7B | W4A4KV4, 70% unstructured | 35.18 | **26.58** (−24.4%) | (0.18, 0.01) |
-| LLaMA-2-7B | W2A16 g128, 50% unstructured | 30.55 | **15.26** (−50.0%) | (0.17, 0.01) |
-| LLaMA-2-7B | W4A4KV4, pairwise 4:8 (exact mask) | 18.63 | **16.33** (−12.3%) | (0.35, 0.02) |
-| LLaMA-3.1-8B | W4A4KV4, 70% unstructured | 59.98 | **58.70** (−2.1%) | (0.15, 0.01) |
-| LLaMA-3.1-8B | W2A16 g128, 50% unstructured | 22.59 | **19.01** (−15.8%) | (0.18, 0.01) |
-| LLaMA-2-13B | W4A4KV4, 70% unstructured | 23.50 | **20.52** (−12.7%) | (0.17, 0.01) |
-| LLaMA-2-13B | W2A16 g128, 50% unstructured | 11.01 | **8.65** (−21.4%) | (0.26, 0.01) |
+| Model | Setting | OBR | QDrift |
+|---|---|---:|---:|
+| LLaMA-2-7B | W4A4KV4, 70% unstructured\* | 35.18 | **20.74** (−41.1%) |
+| LLaMA-2-7B | W2A16 g128, 50% unstructured\* | 30.55 | **9.41** (−69.2%) |
+| LLaMA-2-7B | W4A4KV4, pairwise 4:8 (exact mask) | 18.63 | **14.21** (−23.7%) |
+| LLaMA-3.1-8B | W4A4KV4, 70% unstructured | 59.98 | **40.47** (−32.5%) |
+| LLaMA-3.1-8B | W2A16 g128, 50% unstructured | 22.59 | **15.20** (−32.7%) |
+| LLaMA-2-13B | W4A4KV4, 70% unstructured | 23.50 | **17.57** (−25.2%) |
+| LLaMA-2-13B | W2A16 g128, 50% unstructured | 11.01 | **7.97** (−27.6%) |
+
+\* One of the three rows used to choose the depth schedule, with test results visible.
 
 - **Mask.** On LLaMA-2-7B the exact pairwise mask alone lowers OBR's perplexity from 21.42 to
   18.63.
-- **All settings.** QDrift has the lower WikiText-2 perplexity than OBR in all 21 model and
-  setting pairs (LLaMA-2-7B, LLaMA-3.1-8B, LLaMA-2-13B), and in every seed of the seed study.
-  One compression costs 1.96–2.22× OBR's.
-- **Zero-shot.** At two-bit weights QDrift raises the average accuracy on LLaMA-2-7B (+5.3) and
-  LLaMA-2-13B (+2.8); at W4A4KV4 50% OBR has the higher average on all three models.
+- **All settings.** QDrift has lower WikiText-2 perplexity than OBR in all 21 model and
+  setting pairs (LLaMA-2-7B, LLaMA-3.1-8B, LLaMA-2-13B), and in every seed of the seed study
+  (LLaMA-2-7B and LLaMA-3.1-8B).
+- **Zero-shot.** Zero-shot accuracy does not follow perplexity. OBR has the higher six-task average
+  in 6 of 7 LLaMA-2-7B settings and 5 of 7 LLaMA-3.1-8B settings. QDrift is ahead on LLaMA-2-7B at
+  W2A16 50% and on LLaMA-3.1-8B at W4A4KV4 60% and pairwise 4:8. Calibration and perplexity both
+  use WikiText-2, so part of the gain may be specific to it; we did not test this.
 - **Kernels.** On an RTX 4090, the pairwise 4:8 sparse INT4 GEMM is 1.14–1.34× faster than dense
   INT4 at prefill and 1.87–3.05× faster at decode.
 
@@ -96,11 +99,11 @@ with a SparseGPT mask and GPTQ on the late half:
   <br/>
   <sub><em>Left: in every swept setting a small asymmetric weight beats OBR (α = 0), and
   the range of α that does so shrinks as sparsity rises; the pure target (α = 1) is often worse. Right: across sparsity
-  levels, the selected mixture stays below OBR, while the pure target crosses above it.</em></sub>
+  levels, QDrift stays below OBR, while the pure target crosses above it.</em></sub>
 </p>
 
 <details>
-<summary><b>Full main table</b> (all 19 settings, three models)</summary>
+<summary><b>Full main table</b> (all 21 settings, three models)</summary>
 <br/>
 <p align="center">
   <img src="tables/png/main_results.png" width="92%" alt="Main results table"/>
@@ -170,6 +173,7 @@ The flags that matter most:
 | `--criterion {magnitude,wanda,sparsegpt}` | Pruning score. |
 | `--w-bits`, `--a-bits`, `--kv-bits`, `--w-gran`, `--w-group-size`, `--grid` | Quantizer bit widths, granularity and grid (`midtread` / `midrise`). |
 | `--quant {rtn,gptq}`, `--range {full,clip}` | Weight quantizer and range search. |
+| `--comp-stages {1,2}` | `2` (default) is OBR's two-stage compensation. `1` keeps only the first stage (quantization-backend ablation). |
 | `--nsamples`, `--seqlen`, `--seed` | WikiText-2 calibration set. |
 | `--offload` | Compress block by block from host memory, e.g. LLaMA-2-13B on a 24 GB GPU. Bit-identical. |
 | `--zeroshot`, `--eval-shard` | lm-eval zero-shot tasks, and sharding the evaluation model across GPUs. |
@@ -198,10 +202,11 @@ python visualize/tables/paper_numbers.py   # tables/tex/numbers.tex: \qd{<key>} 
 python visualize/plots/paper_figures.py    # figs/png/*.png · figs/pdf/*.pdf
 ```
 
-- **Protocol.** WikiText-2 only: calibrate on train, select $(\alpha,\gamma)$ on validation, report
-  test at sequence length 2048.
-- **Determinism.** `figs/` and `tables/` are committed, and an unchanged rebuild reproduces them
-  byte for byte.
+- **Protocol.** WikiText-2 only: calibrate on train and report test at sequence length 2048. The
+  grid search selects $(\alpha,\gamma)$ on validation. The depth schedule was chosen on three
+  LLaMA-2-7B settings (seed 42) with test results visible.
+- **Determinism.** `figs/` and `tables/` are committed. An unchanged rebuild can change the bytes
+  of a figure PDF without changing the figure; compare the PNGs.
 - **Text numbers.** `numbers.tex` uses the same selection code as the tables, so the text and the
   tables cannot disagree. An unknown key is a LaTeX compile error.
 
