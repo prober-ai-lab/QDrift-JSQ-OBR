@@ -15,8 +15,8 @@ QDrift is the ``qdrift-prec`` run (per-layer mixture set by ``--mix-rule prec``)
     Validation PPL / OBR along the fixed-alpha grid, with QDrift's
     per-layer mixture placed at its mean alpha.
 
-``mixture-vs-depth`` (all models)
-    The per-layer (alpha_l, gamma_l) QDrift uses, averaged per block.
+``gamma-vs-depth`` (all models)
+    The per-layer gamma_l QDrift uses, averaged per block.
 
 ``localization`` (LLaMA-2-7B, W4A4KV4 70%)
     Test-perplexity change against OBR when the pure asymmetric target is
@@ -325,42 +325,38 @@ DEPTH_MODELS = ("llama2-7b", "llama3.1-8b", "llama2-13b")
 _BLOCK = re.compile(r"layers\.(\d+)\.")
 
 
-def mixture_vs_depth() -> None:
-    """Per-block mean of alpha_l (top) and gamma_l (bottom), one
-    column per model, one curve per setting."""
-    fig, axes = S.plt.subplots(2, len(DEPTH_MODELS), figsize=(6.9, 3.4),
-                               sharey="row", squeeze=False)
+def gamma_vs_depth() -> None:
+    """Per-block mean of gamma_l, one panel per model and one curve per setting."""
+    fig, axes = S.plt.subplots(1, len(DEPTH_MODELS), figsize=(6.9, 1.9), sharey=True)
     handles = {}
-    drawn = False
-    for col, model in enumerate(DEPTH_MODELS):
+    for ax, model in zip(axes, DEPTH_MODELS):
         for i, (setting, label) in enumerate(DEPTH_SETTINGS):
             record = _prec_record(model, setting, need_ppl=False)
-            if record is None or T.mean_mix(record) is None:
+            if record is None:
                 continue
-            per_block: dict[int, list[tuple[float, float]]] = {}
+            per_block: dict[int, list[float]] = {}
             for name, meta in record["layers"].items():
                 match = _BLOCK.search(name)
                 if match and "mix" in meta:
-                    per_block.setdefault(int(match.group(1)), []).append(
-                        (meta["mix"]["alpha"], meta["mix"]["gamma"]))
+                    per_block.setdefault(int(match.group(1)), []).append(meta["mix"]["gamma"])
+            if not per_block:
+                continue
             blocks = sorted(per_block)
-            color = S.SERIES[i % len(S.SERIES)]
-            for row, k in ((0, 0), (1, 1)):
-                ys = [sum(v[k] for v in per_block[b]) / len(per_block[b]) for b in blocks]
-                (handle,) = axes[row][col].plot(blocks, ys, color=color, linewidth=1.1)
+            (handle,) = ax.plot(blocks, [sum(per_block[b]) / len(per_block[b]) for b in blocks],
+                                color=S.SERIES[i % len(S.SERIES)], linewidth=1.1)
             handles.setdefault(label, handle)
-            drawn = True
-        S.panel_label(axes[0][col], P.MODEL_DISP[model])
-        axes[1][col].set_xlabel("decoder block")
-    if not drawn:
-        print("mixture-vs-depth: no QDrift records with a mixture profile")
+        S.panel_label(ax, P.MODEL_DISP[model])
+        ax.set_xlabel("decoder block")
+    if not handles:
+        print("gamma-vs-depth: no QDrift records with a mixture profile")
+        S.plt.close(fig)
         return
-    axes[0][0].set_ylabel(r"$\alpha_\ell$")
-    axes[1][0].set_ylabel(r"$\gamma_\ell$")
-    axes[0][0].set_ylim(0, 1.02)
+    axes[0].set_ylim(bottom=0)
     fig.legend(handles.values(), handles.keys(), loc="upper center",
-               bbox_to_anchor=(0.5, -0.01), ncol=len(handles), frameon=False)
-    S.save(fig, "results__mixture_prec__all__mixture-vs-depth")
+               bbox_to_anchor=(0.5, -0.06), ncol=len(handles), frameon=False)
+    with S.plt.rc_context({"text.latex.preamble": S.TEX_PREAMBLE}):
+        axes[0].set_ylabel(r"$\gamma_\ell$", usetex=True, family="serif")
+        S.save(fig, "results__mixture_prec__all__gamma-vs-depth")
 
 
 LOCALIZATION_ORDER = (

@@ -14,7 +14,7 @@ Figure -> paper:
     regime (Fig. 1) · pipeline (Fig. 2) · drift (Figs. 3-4)
     · ppl_vs_sparsity (Fig. 7) · alpha_profiles (Sec. 5.3) · delta_vs_obr (Sec. 5.2)
     · localization (Sec. 3.3) · pairwise (Sec. 4.4) · feasible (App. B)
-    · mixture_depth (per-layer mixture vs depth) · deploy (deployment formats)
+    · gamma_depth (per-layer gamma vs depth) · deploy (deployment formats)
 """
 
 from __future__ import annotations
@@ -60,7 +60,7 @@ BUILDERS = {
     "ppl_vs_sparsity": build_ppl_vs_sparsity,
     "alpha_profiles": grid.alpha_profiles,
     "delta_vs_obr": grid.delta_vs_obr,
-    "mixture_depth": grid.mixture_vs_depth,
+    "gamma_depth": grid.gamma_vs_depth,
     "deploy": deploy.main,
     "localization": grid.localization,
     "feasible": lambda: feasible.feasible_figure("llama2-7b"),

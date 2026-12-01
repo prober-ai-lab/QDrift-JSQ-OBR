@@ -59,6 +59,10 @@ def bit_color(bits: int, all_bits: Sequence[int]) -> str:
     return BLUE_RAMP[round(position * (len(BLUE_RAMP) - 1))]
 
 
+# Formulas are typeset by LaTeX in the paper's fonts, never by mathtext.
+TEX_PREAMBLE = r"\usepackage{newtxtext}\usepackage{newtxmath}\usepackage{amsmath}"
+
+
 def setup() -> None:
     """Apply the paper rcParams."""
     plt.rcParams.update(

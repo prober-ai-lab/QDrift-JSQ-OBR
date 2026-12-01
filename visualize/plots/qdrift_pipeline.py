@@ -42,7 +42,7 @@ DRIFT = "#c0392b"
 TEX = {
     "text.usetex": True,
     "font.family": "serif",
-    "text.latex.preamble": r"\usepackage{newtxtext}\usepackage{newtxmath}\usepackage{amsmath}",
+    "text.latex.preamble": S.TEX_PREAMBLE,
     "font.size": 8,
 }
 
