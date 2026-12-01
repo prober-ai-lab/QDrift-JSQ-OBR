@@ -44,12 +44,6 @@ def _sel_label(obr: dict, selected: dict) -> str:
     return f"$({alpha:g}, {gamma:g})$"
 
 
-def _mean_mix_cell(record: dict) -> str:
-    """Mean ``(alpha, gamma)`` over the layers of a QDrift run."""
-    mix = T.mean_mix(record)
-    return "--" if mix is None else f"$({mix[0]:.2f}, {mix[1]:.2f})$"
-
-
 def _setting_label(bits: str, pattern: str) -> str:
     if pattern.startswith("4to8"):
         return T.BITS_LABEL[bits] + _nm_label(pattern, " pairwise 4:8", " mixed 4:8")
@@ -106,17 +100,17 @@ def main_results(runs) -> tuple[str, str]:
         if qd is None:
             print(f"  pending main row {model} {bits} {pattern}: no QDrift perplexity")
             blocks.setdefault(model, []).append(" & ".join([
-                MODEL_DISP[model], setting, sparsity, T.ppl_cell(obr), T.PENDING, T.PENDING]))
+                MODEL_DISP[model], setting, sparsity, T.ppl_cell(obr), T.PENDING]))
             continue
         better = "qd" if qd["ppl"]["wikitext2"] <= obr["ppl"]["wikitext2"] else "obr"
         row = " & ".join([
             MODEL_DISP[model], setting, sparsity,
             _bold_if(T.ppl_cell(obr), better == "obr"),
-            T.qdrift_cell(qd, obr, bold=better == "qd"), _mean_mix_cell(qd),
+            T.qdrift_cell(qd, obr, bold=better == "qd"),
         ])
         blocks.setdefault(model, []).append(row)
-    header = r"Model & Setting & Sparsity & OBR & QDrift & mean $(\alpha,\gamma)$"
-    body = _render("lllccc", header, list(blocks.values()))
+    header = r"Model & Setting & Sparsity & OBR & QDrift"
+    body = _render("lllcc", header, list(blocks.values()))
     return "main_results", body
 
 
@@ -152,12 +146,11 @@ def grid_vs_prec(runs) -> tuple[str, str]:
         rows.append(" & ".join([
             _setting_label(bits, pattern), T.ppl_cell(obr),
             cell(sel), _sel_label(obr, sel), str(T.grid_size(tags)),
-            T.PENDING if qd is None else cell(qd),
-            T.PENDING if qd is None else _mean_mix_cell(qd), "1",
+            T.PENDING if qd is None else cell(qd), "1",
         ]))
     header = (r"Setting & OBR & grid search & $(\alpha,\gamma)$ & runs "
-              r"& QDrift & mean $(\alpha,\gamma)$ & runs")
-    return "grid_vs_prec", _render("lccccccc", header, [rows])
+              r"& QDrift & runs")
+    return "grid_vs_prec", _render("lcccccc", header, [rows])
 
 
 # --------------------------------------------------------------------------- #
@@ -227,7 +220,7 @@ def alpha_sweep(runs) -> tuple[str, str]:
     blocks = [rows]
     qd = T.qdrift_of(tags)
     if qd is not None:
-        blocks.append([f"QDrift {_mean_mix_cell(qd)} & {T.ppl_cell(qd)}"])
+        blocks.append([f"QDrift & {T.ppl_cell(qd)}"])
     header = r"$(\alpha,\gamma)$ & WikiText-2 test (val)"
     return "alpha_sweep", _render("lc", header, blocks)
 
