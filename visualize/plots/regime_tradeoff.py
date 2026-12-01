@@ -52,7 +52,7 @@ def regimes() -> tuple[list[tuple[str, float, float]], dict[str, float]]:
     }
     rows = [
         ("Dense", ppl["dense"], mem["fp16"]),
-        ("Sparse\n50%", SPARSE_ONLY_PPL, mem["fp16"]),
+        ("Sparse\n50\\%", SPARSE_ONLY_PPL, mem["fp16"]),
         ("W4A4", ppl["quant"], mem["w4a4"]),
         ("Sparse\n+ W4A4", ppl["joint"], mem["w4a4"]),
     ]

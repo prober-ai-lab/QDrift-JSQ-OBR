@@ -59,7 +59,7 @@ def bit_color(bits: int, all_bits: Sequence[int]) -> str:
     return BLUE_RAMP[round(position * (len(BLUE_RAMP) - 1))]
 
 
-# Formulas are typeset by LaTeX in the paper's fonts, never by mathtext.
+# All text is typeset by LaTeX in the paper's fonts, never by mathtext; write "%" as "\\%".
 TEX_PREAMBLE = r"\usepackage{newtxtext}\usepackage{newtxmath}\usepackage{amsmath}"
 
 
@@ -67,7 +67,9 @@ def setup() -> None:
     """Apply the paper rcParams."""
     plt.rcParams.update(
         {
-            "font.family": "sans-serif",
+            "text.usetex": True,
+            "text.latex.preamble": TEX_PREAMBLE,
+            "font.family": "serif",
             "font.size": 8,
             "axes.titlesize": 8.5,
             "axes.labelsize": 8,

@@ -236,7 +236,7 @@ def _sparsity_tick(pattern: str) -> str:
     """``s70`` -> ``70%``; 4:8 patterns -> ``4:8p`` (every layer) / ``4:8m`` (mixed)."""
     if pattern.startswith("4to8"):
         return P._nm_label(pattern, "4:8p", "4:8m")
-    return f"{pattern[1:]}%"
+    return rf"{pattern[1:]}\%"
 
 
 def delta_vs_obr() -> None:
@@ -282,7 +282,7 @@ def delta_vs_obr() -> None:
             stagger = (prev is not None and not prev[1]
                        and abs(math.log(ratio / prev[0])) < 0.06)
             pct = 100 * (ratio - 1)
-            ax.annotate(f"{pct:+.0f}%" if abs(pct) >= 1 else f"{pct:+.1f}%", (x, ratio),
+            ax.annotate(rf"${pct:+.0f}$\%" if abs(pct) >= 1 else rf"${pct:+.1f}$\%", (x, ratio),
                         textcoords="offset points", xytext=(0, -17 if stagger else -10),
                         ha="center", fontsize=6, color=S.INK_2)
             prev = (ratio, stagger)
@@ -319,8 +319,8 @@ def delta_vs_obr() -> None:
 # Activation and KV bits act only at evaluation: the calibration pass sees the
 # same compressed prefix at W4A4KV4 and W4A16, so both use the same mixture
 # (the W4A16 rows are therefore not drawn separately).
-DEPTH_SETTINGS = (("w4a4_s50", "W4 50%"), ("w4a4_s60", "W4 60%"), ("w4a4_s70", "W4 70%"),
-                  ("w4a4_4to8p-obs", "W4 pairwise 4:8"), ("w2a16_s50", "W2 g128 50%"))
+DEPTH_SETTINGS = (("w4a4_s50", r"W4 50\%"), ("w4a4_s60", r"W4 60\%"), ("w4a4_s70", r"W4 70\%"),
+                  ("w4a4_4to8p-obs", "W4 pairwise 4:8"), ("w2a16_s50", r"W2 g128 50\%"))
 DEPTH_MODELS = ("llama2-7b", "llama3.1-8b", "llama2-13b")
 _BLOCK = re.compile(r"layers\.(\d+)\.")
 
@@ -354,9 +354,8 @@ def gamma_vs_depth() -> None:
     axes[0].set_ylim(bottom=0)
     fig.legend(handles.values(), handles.keys(), loc="upper center",
                bbox_to_anchor=(0.5, -0.06), ncol=len(handles), frameon=False)
-    with S.plt.rc_context({"text.latex.preamble": S.TEX_PREAMBLE}):
-        axes[0].set_ylabel(r"$\gamma_\ell$", usetex=True, family="serif")
-        S.save(fig, "results__mixture_prec__all__gamma-vs-depth")
+    axes[0].set_ylabel(r"$\gamma_\ell$")
+    S.save(fig, "results__mixture_prec__all__gamma-vs-depth")
 
 
 LOCALIZATION_ORDER = (
@@ -394,7 +393,7 @@ def localization() -> None:
     colors = [S.SERIES[0] if d < 0 else WORSE for d in deltas]
     ax.barh(ys, deltas, color=colors, height=0.62)
     for y, d in zip(ys, deltas):  # every value right of its bar or of the zero line
-        ax.annotate(f"{d:+.0f}%", (max(d, 0.0), y), textcoords="offset points", xytext=(3, 0),
+        ax.annotate(rf"${d:+.0f}$\%", (max(d, 0.0), y), textcoords="offset points", xytext=(3, 0),
                     ha="left", va="center", fontsize=7, color=S.INK_2)
     ax.axvline(0, color=S.INK_2, linewidth=0.8)
     ax.set_xscale("symlog", linthresh=50)
@@ -405,7 +404,7 @@ def localization() -> None:
     ax.tick_params(axis="y", labelsize=7.5, labelcolor=S.INK_2)
     ax.grid(axis="y", visible=False)
     ax.set_ylabel("layers with the pure target")
-    ax.set_xlabel("test PPL change vs. OBR (%)")
+    ax.set_xlabel(r"test PPL change vs. OBR (\%)")
     S.save(fig, "results__mixture_grid__llama2-7b__localization-w4a4-s70")
 
 
@@ -413,7 +412,7 @@ def _pretty(setting: str) -> str:
     """``w4a4_s70`` -> ``W4A4KV4, 70% sparsity``."""
     quant, _, sp = setting.partition("_s")
     bits = {"w4a4": "W4A4KV4", "w4a16": "W4A16", "w2a16": "W2A16"}.get(quant, quant)
-    return f"{bits}, {int(sp)}% sparsity" if sp.isdigit() else bits
+    return rf"{bits}, {int(sp)}\% sparsity" if sp.isdigit() else bits
 
 
 def _name(model: str, content: str, setting: str) -> str:

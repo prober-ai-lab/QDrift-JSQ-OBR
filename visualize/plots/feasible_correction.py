@@ -30,9 +30,9 @@ import tablekit as T  # noqa: E402
 STEM = "feasible_correction"
 # Support tag in the result name -> (label, colour, main-table pattern).
 SUPPORTS = (
-    ("u0.5_sparsegpt", "50% unstructured", S.SERIES[0], "s50"),
-    ("u0.6_sparsegpt", "60% unstructured", S.SERIES[2], "s60"),
-    ("u0.7_sparsegpt", "70% unstructured", S.SERIES[1], "s70"),
+    ("u0.5_sparsegpt", r"50\% unstructured", S.SERIES[0], "s50"),
+    ("u0.6_sparsegpt", r"60\% unstructured", S.SERIES[2], "s60"),
+    ("u0.7_sparsegpt", r"70\% unstructured", S.SERIES[1], "s70"),
     ("4to8p-obs", "pairwise 4:8", S.SERIES[3], "4to8p-obs"),
 )
 

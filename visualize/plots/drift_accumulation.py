@@ -127,7 +127,7 @@ def cancel_figure(rows: list[dict], model: str) -> None:
     for color, layer_type in zip(palette, types):
         blocks, values = per_block(rows, source, "cancel", types={layer_type})
         axes[0].plot(blocks, [100 * v for v in values], color=color, label=layer_type)
-    axes[0].set_ylabel("cancellable share of $\\|W\\Delta x\\|^2$ (%)")
+    axes[0].set_ylabel("cancellable share of $\\|W\\Delta x\\|^2$ (\\%)")
     S.panel_label(
         axes[0], f"linearly cancellable drift ({S.COMP_LABEL[source]} prefix)"
     )
@@ -147,7 +147,7 @@ def cancel_figure(rows: list[dict], model: str) -> None:
             label=S.COMP_LABEL[comp],
         )
     axes[1].axhline(0, color=S.AXIS, linewidth=0.8)
-    axes[1].set_ylabel("error removed vs. inj. + inh. (%)")
+    axes[1].set_ylabel(r"error removed vs. inj. + inh. (\%)")
     S.panel_label(axes[1], r"$1-\mathrm{total}/(\mathrm{inj.}+\mathrm{inh.})$")
     axes[1].legend(loc="upper left", bbox_to_anchor=(1.0, 1.0))
     for ax in axes:
@@ -186,10 +186,10 @@ def heldout_figure(rows: list[dict], model: str) -> None:
                          label=f"{S.COMP_LABEL[comp]}, {split}")
             axes[1].plot(*_removed(rows, comp, prefix), color=S.COMP_COLOR[comp],
                          linestyle=style, label=f"{S.COMP_LABEL[comp]}, {split}")
-    axes[0].set_ylabel("cancellable share of $\\|W\\Delta x\\|^2$ (%)")
+    axes[0].set_ylabel("cancellable share of $\\|W\\Delta x\\|^2$ (\\%)")
     S.panel_label(axes[0], "(a) cancellable inherited drift")
     axes[1].axhline(0, color=S.AXIS, linewidth=0.8)
-    axes[1].set_ylabel("error removed vs. inj. + inh. (%)")
+    axes[1].set_ylabel(r"error removed vs. inj. + inh. (\%)")
     S.panel_label(axes[1], "(b) error removed by compensation")
     for ax in axes:
         ax.set_xlabel("block")
