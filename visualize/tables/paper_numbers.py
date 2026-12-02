@@ -299,10 +299,10 @@ def time_numbers(n: Numbers) -> None:
             continue
         o, q = pair
         n[f"{base}/obr"], n[f"{base}/qd"] = f"{o / 60:.0f}", f"{q / 60:.0f}"
-        n[f"{base}/ratio"] = f"{q / o:.1f}"
-        ratios.append(round(q / o, 1))
+        n[f"{base}/ratio"] = f"{q / o:.2f}"
+        ratios.append(round(q / o, 2))
     if complete and ratios:
-        n["time/ratio-min"], n["time/ratio-max"] = f"{min(ratios):.1f}", f"{max(ratios):.1f}"
+        n["time/ratio-min"], n["time/ratio-max"] = f"{min(ratios):.2f}", f"{max(ratios):.2f}"
     else:
         n.pending("time", "ratio-min", "ratio-max")
 
