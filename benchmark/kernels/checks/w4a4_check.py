@@ -6,6 +6,10 @@ Run on a CUDA host with CUTLASS headers available:
 
     CUTLASS_INCLUDE=/path/to/cutlass/include \
         python -m benchmark.kernels.checks.w4a4_check
+    # the paper's GEMM table: LLaMA-2-7B linear shapes, prefill R=2048 and decode R=32 rows,
+    # written to results/benchmarks/gemm__llama2-7b.json (run on an otherwise idle GPU)
+    CUTLASS_INCLUDE=/path/to/cutlass/include \
+        python -m benchmark.kernels.checks.w4a4_check --llama2-7b
 
 The check builds a 4:8 pairwise INT4 weight, runs the CUTLASS sparse Tensor
 Core path, and compares it against the QuaRot dense INT4 kernel on the same
@@ -15,6 +19,8 @@ packed codes.  It then reports per-GEMM latency for representative LLM shapes.
 from __future__ import annotations
 
 import argparse
+import json
+from pathlib import Path
 
 import torch
 
@@ -89,7 +95,14 @@ def event_time(fn, warmup: int = 5, iters: int = 30) -> float:
     return start.elapsed_time(end) / iters
 
 
-def bench_shape(out_features: int, in_features: int, rows: int) -> None:
+# The paper's GEMM table: LLaMA-2-7B linear shapes (out, in) and the rows of each phase.
+LLAMA2_7B_SHAPES = (("q/o-proj", 4096, 4096), ("gate/up-proj", 11008, 4096), ("down-proj", 4096, 11008))
+PHASE_ROWS = {"prefill": 2048, "decode": 32}
+GEMM_RECORD = Path(__file__).resolve().parents[3] / "results" / "benchmarks" / "gemm__llama2-7b.json"
+
+
+def bench_shape(out_features: int, in_features: int, rows: int) -> tuple[float, float]:
+    """Dense and pairwise-4:8 sparse INT4 GEMM time in microseconds."""
     module = quarot_module()
     device = "cuda"
     padded_in = (in_features + 255) // 256 * 256
@@ -119,15 +132,36 @@ def bench_shape(out_features: int, in_features: int, rows: int) -> None:
         f"sparse_int4={sparse_ms * 1000:.1f}us "
         f"speedup={dense_ms / sparse_ms:.2f}x"
     )
+    return dense_ms * 1000, sparse_ms * 1000
+
+
+def bench_llama2_7b() -> None:
+    """Time every LLaMA-2-7B shape in both phases and write ``GEMM_RECORD``."""
+    layers = []
+    for layer, out_features, in_features in LLAMA2_7B_SHAPES:
+        row = {"layer": layer, "out_features": out_features, "in_features": in_features}
+        for phase, rows in PHASE_ROWS.items():
+            dense_us, sparse_us = bench_shape(out_features, in_features, rows)
+            row[phase] = {"rows": rows, "dense_us": dense_us, "sparse_us": sparse_us}
+        layers.append(row)
+    major, minor = torch.cuda.get_device_capability()
+    record = {"gpu": torch.cuda.get_device_name(), "sm": f"{major}.{minor}", "layers": layers}
+    GEMM_RECORD.parent.mkdir(parents=True, exist_ok=True)
+    GEMM_RECORD.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    print(f"saved {GEMM_RECORD}")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rows", type=int, default=64)
     parser.add_argument("--device", default="cuda")
+    parser.add_argument("--llama2-7b", action="store_true", help="time the LLaMA-2-7B shapes of the paper's GEMM table and save the record")
     args = parser.parse_args()
     if not torch.cuda.is_available():
         raise SystemExit("CUDA is required")
+    if args.llama2_7b:
+        bench_llama2_7b()
+        return 0
 
     check(128, 896, args.rows, args.device)
     check(4864, 896, args.rows, args.device)

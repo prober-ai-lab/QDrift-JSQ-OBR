@@ -480,8 +480,12 @@ def efficiency_numbers(n: Numbers) -> None:
                 if r16 is not None and base16 is not None:
                     n[f"{key}/thr16-speedup"] = (
                         f"{r16['decode']['tokens_per_s'] / base16['decode']['tokens_per_s']:.2f}")
+    gemm = P.gemm_rows()
     for phase in ("prefill", "decode"):
-        speedups = [row[phase][2] for row in P.GEMM_US]
+        if gemm is None:
+            n.pending("gemm", f"{phase}-min", f"{phase}-max")
+            continue
+        speedups = [row[phase][2] for row in gemm]
         n[f"gemm/{phase}-min"], n[f"gemm/{phase}-max"] = f"{min(speedups):.2f}", f"{max(speedups):.2f}"
 
 

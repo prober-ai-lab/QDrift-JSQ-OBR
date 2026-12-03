@@ -57,7 +57,7 @@ def _alpha_of(name: str) -> float | None:
     return None
 
 
-def load_points(model: str, setting: str, calib: str = "c128x1024") -> list[dict]:
+def load_points(model: str, setting: str, calib: str = f"c{P.CALIB}") -> list[dict]:
     """Every constant-alpha point for one model and setting.
 
     Returns dicts with ``alpha``, ``test`` and ``val`` perplexity.
@@ -81,7 +81,7 @@ def load_points(model: str, setting: str, calib: str = "c128x1024") -> list[dict
 
 def _auto_record(model: str, setting: str, need_ppl: bool = True) -> dict | None:
     """QDrift's seed-42 record; the mixture weights do not need a perplexity."""
-    path = RESULTS_V2 / f"{model}_obr_{setting}_c128x1024_{T.AUTO_TAG}_seed42.json"
+    path = RESULTS_V2 / f"{model}_obr_{setting}_c{P.CALIB}_{T.AUTO_TAG}_seed42.json"
     if not path.exists():
         return None
     record = json.loads(path.read_text(encoding="utf-8"))
@@ -97,11 +97,11 @@ def ppl_vs_sparsity(model: str, quant: str) -> None:
     alpha.  The pure target crossing above OBR at
     high sparsity is the overfitting story.
     """
-    pattern = re.compile(rf"_{quant}_s(\d+)_c128x1024_")
+    pattern = re.compile(rf"_{quant}_s(\d+)_c{P.CALIB}_")
     sparsities = sorted(
         {
             int(match.group(1))
-            for path in RESULTS_V2.glob(f"{model}_*_{quant}_s*_c128x1024_*seed42.json")
+            for path in RESULTS_V2.glob(f"{model}_*_{quant}_s*_c{P.CALIB}_*seed42.json")
             if (match := pattern.search(path.name))
         }
     )

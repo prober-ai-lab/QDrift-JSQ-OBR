@@ -226,6 +226,8 @@ def _add_run_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--ppl", action=argparse.BooleanOptionalAction, default=True, help="evaluate WikiText-2 PPL at 2048 tokens: test (reported) and validation (for design decisions)")
     parser.add_argument("--eval-batch-size", type=int, default=2)
     parser.add_argument("--zeroshot", action=argparse.BooleanOptionalAction, default=False, help="evaluate the lm-eval zero-shot tasks")
+    parser.add_argument("--zeroshot-batch-size", type=int, default=8, help="lm-eval batch size; 8 for every paper result (benchmark/eval/zeroshot_records.py uses the same default)")
+    parser.add_argument("--results-dir", default="results/v2", help="where the result JSON goes: results/v2 (default), results/v2_tables (mask-source and backend ablations) or results/v2_timing (paired compression timing); checkpoints always go to checkpoints/v2")
     parser.add_argument("--lm-eval-tasks", default=",".join(ZEROSHOT_TASKS))
     parser.add_argument("--drop-checkpoint", action="store_true", help="delete the checkpoint once it is evaluated")
     parser.add_argument("--eval-shard", action="store_true", help="shard the eval model across all visible GPUs (device_map=auto) for models too big for one card; off by default so 7B/8B stays byte-identical")
@@ -237,7 +239,7 @@ def _run(args: argparse.Namespace, recipe: CompressionRecipe) -> int:
     from benchmark.eval.runtime import load_runtime_model
     from qdrift.compress.runs import (
         CHECKPOINTS_V2,
-        RESULTS_V2,
+        ROOT,
         claim,
         run_metadata,
         run_name,
@@ -247,7 +249,7 @@ def _run(args: argparse.Namespace, recipe: CompressionRecipe) -> int:
     name = run_name(recipe)
     checkpoint = CHECKPOINTS_V2 / f"{name}.safetensors"
     sidecar = checkpoint.with_suffix(".json")
-    result = RESULTS_V2 / f"{name}.json"
+    result = (ROOT / args.results_dir) / f"{name}.json"  # an absolute --results-dir wins
     claim([checkpoint, sidecar, result], args.overwrite)
     devices = _devices(args)
     start = time.perf_counter()
@@ -293,7 +295,7 @@ def _run(args: argparse.Namespace, recipe: CompressionRecipe) -> int:
             print(f"{name} ppl {dataset} = {record['ppl'][dataset]:.4f}", flush=True)
     if args.zeroshot:
         tasks = tuple(task for task in args.lm_eval_tasks.split(",") if task)
-        record["zeroshot"] = zeroshot_eval(model, tokenizer, tasks, batch_size=16)
+        record["zeroshot"] = zeroshot_eval(model, tokenizer, tasks, batch_size=args.zeroshot_batch_size)
         print(f"{name} zeroshot avg = {record['zeroshot']['avg']:.2f}", flush=True)
     if args.drop_checkpoint:
         checkpoint.unlink()

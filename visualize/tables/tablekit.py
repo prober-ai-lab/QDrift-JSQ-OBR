@@ -75,8 +75,17 @@ def alpha_of(tag: str | None) -> float | None:
     return None
 
 
+def calib_key(record: dict) -> str | None:
+    """The calibration part of a record's key, spelled as in its run name:
+    ``128x1024wa`` for MGAA's WikiText-2 + Alpaca set, ``128x1024`` for WikiText-2 alone."""
+    size = record.get("calib_size")
+    dataset = ((record.get("config") or {}).get("calibration") or {}).get("dataset", "wikitext2")
+    return f"{size}wa" if size and dataset == "wt2-alpaca" else size
+
+
 def load_runs(folder: Path | str = RESULTS_V2) -> dict[tuple, dict[str, dict]]:
-    """Group v2 records by ``(model, bits, pattern, calib)`` -> ``{tag: record}``.
+    """Group v2 records by ``(model, bits, pattern, calib)`` -> ``{tag: record}``,
+    with ``calib`` from :func:`calib_key`.
 
     Only QDrift (``qdrift-auto``) and records on the constant-alpha grid (``seq``,
     ``qdrift``, ``qdrift-a*``) are kept; localization and diagnostic tags are
@@ -96,7 +105,7 @@ def load_runs(folder: Path | str = RESULTS_V2) -> dict[tuple, dict[str, dict]]:
             record.get("model"),
             f"W{record['wbits']}A{record['abits']}",
             record["pattern"],
-            record.get("calib_size"),
+            calib_key(record),
         )
         seed = record.get("seed", 42)
         store_tag = tag if seed == 42 else f"{tag}@{seed}"
