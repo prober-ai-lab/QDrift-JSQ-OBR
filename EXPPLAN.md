@@ -55,7 +55,9 @@ with `$SETTING` one of
 | W2A16 g128 50 % | `--w-bits 2 --w-gran group --w-group-size 128 --grid midrise --a-grid midrise --kv-grid midrise --range clip --quant gptq --a-bits 16 --a-gran token --kv-bits 16 --kv-gran token --sparsity 0.5 --structure unstructured --criterion sparsegpt --pairwise-fraction 0.4` |
 
 - **Large models:** LLaMA-3.1-8B and LLaMA-2-13B need `--offload` on a 24 GB GPU (bit-identical).
-  For LLaMA-2-13B, add `--eval-shard` to evaluate on several GPUs.
+  For LLaMA-2-13B, add `--eval-shard` to evaluate on several GPUs, or compress with `--no-ppl` on one
+  GPU and evaluate later, sharded: `python -m benchmark.eval.zeroshot_records records '<run name glob>'
+  --ppl --shard` (perplexity and zero-shot, the same evaluation as `main run`).
 - **`auto`:** runs on one device.
 - **Keeping checkpoints:** the deployment benchmark reads the checkpoints in `checkpoints/v2/`, so
   do not pass `--drop-checkpoint` to the runs it needs.

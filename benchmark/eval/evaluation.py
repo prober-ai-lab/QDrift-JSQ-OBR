@@ -33,6 +33,7 @@ __all__ = [
     "ZEROSHOT_TASKS",
     "build_accuracy_result",
     "evaluate_regimes",
+    "ppl_all",
     "run_benchmark",
 ]
 
@@ -82,6 +83,16 @@ def ppl_eval(
             ).item()
             tokens += inputs.shape[1] - 1
     return math.exp(nll / tokens), tokens
+
+
+def ppl_all(model: torch.nn.Module, tokenizer, device: str, batch_size: int, label: str = "") -> dict[str, float]:
+    """WikiText-2 PPL at 2048 tokens on every ``PPL_DATASETS`` split, as ``main run`` reports it."""
+    result = {}
+    for dataset in PPL_DATASETS:
+        chunks = get_loaders(dataset, tokenizer, nsamples=None, seqlen=2048, eval_mode=True, seed=42)
+        result[dataset] = ppl_eval(model, chunks, device=device, batch_size=batch_size)[0]
+        print(f"{label} ppl {dataset} = {result[dataset]:.4f}", flush=True)
+    return result
 
 
 def zeroshot_eval(

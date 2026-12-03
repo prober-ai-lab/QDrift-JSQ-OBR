@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from benchmark.eval.evaluation import (
     PPL_DATASETS,
     ZEROSHOT_TASKS,
-    ppl_eval,
+    ppl_all,
     run_benchmark,
     zeroshot_eval,
 )
@@ -244,8 +244,6 @@ def _run(args: argparse.Namespace, recipe: CompressionRecipe) -> int:
         run_metadata,
         run_name,
     )
-    from qdrift.data.dataloader import get_loaders
-
     name = run_name(recipe)
     checkpoint = CHECKPOINTS_V2 / f"{name}.safetensors"
     sidecar = checkpoint.with_suffix(".json")
@@ -278,21 +276,7 @@ def _run(args: argparse.Namespace, recipe: CompressionRecipe) -> int:
             shard=args.eval_shard,
         )
     if args.ppl:
-        record["ppl"] = {}
-        for dataset in PPL_DATASETS:
-            chunks = get_loaders(
-                dataset,
-                tokenizer,
-                nsamples=None,
-                seqlen=2048,
-                eval_mode=True,
-                seed=42,
-            )
-            value = ppl_eval(
-                model, chunks, device=devices[0], batch_size=args.eval_batch_size
-            )
-            record["ppl"][dataset] = value[0] if isinstance(value, tuple) else value
-            print(f"{name} ppl {dataset} = {record['ppl'][dataset]:.4f}", flush=True)
+        record["ppl"] = ppl_all(model, tokenizer, devices[0], args.eval_batch_size, name)
     if args.zeroshot:
         tasks = tuple(task for task in args.lm_eval_tasks.split(",") if task)
         record["zeroshot"] = zeroshot_eval(model, tokenizer, tasks, batch_size=args.zeroshot_batch_size)
