@@ -81,16 +81,16 @@ def _add_recipe_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--kv-grid", choices=("midrise", "midtread"), default=None, help="KV-cache grid (default: --grid)")
     parser.add_argument("--range", choices=("full", "clip"), default="clip")
     parser.add_argument("--quant", choices=("rtn", "gptq"), default="gptq")
-    parser.add_argument("--comp", choices=("none", "obr", "drift"), default="obr", help="calibration objective: obr=OBR (symmetric on the drifted input), drift=QDrift's mixture (per-layer weights set by --mix-rule prec unless --mix-rule grid)")
-    parser.add_argument("--mix-asym", type=float, default=None, help="drift, --mix-rule grid: weight alpha of the asymmetric target E||W_hat X_hat - W X||^2 (default 1; 1 with --mix-clean 0 = the pure asymmetric target)")
-    parser.add_argument("--mix-clean", type=float, default=None, help="drift, --mix-rule grid: weight gamma of the clean-input target E||W_hat X - W X||^2; the symmetric target gets 1 - alpha - gamma (default 0; 0, 0 = OBR)")
-    parser.add_argument("--mix-blocks", type=_block_range, default=None, help="drift, --mix-rule grid: apply the mixture only to decoder blocks FIRST-LAST (inclusive); OBR (0, 0) elsewhere. Localization ablation")
-    parser.add_argument("--mix-modules", choices=("all", "attn", "mlp_in", "mlp_out"), default="all", help="drift, --mix-rule grid: apply the mixture only to attn (q/k/v/o), mlp_in (gate/up) or mlp_out (down); OBR (0, 0) elsewhere")
-    parser.add_argument("--mix-rule", choices=("prec", "grid"), default=None, help="drift: prec (default) = alpha = 1 - l / (L - 1) for block l of L (a depth schedule), and gamma = (1 - alpha) times the Ledoit-Wolf intensity from each layer group's calibration statistics (docs/mix-decay.md); grid = one global --mix-asym/--mix-clean point (the grid search and the ablations)")
+    parser.add_argument("--comp", choices=("none", "obr", "drift"), default="obr", help="calibration objective: obr=OBR (symmetric on the drifted input), drift=QDrift (per-layer weights set by --mix-rule auto unless --mix-rule grid)")
+    parser.add_argument("--mix-asym", type=float, default=None, help="drift, --mix-rule grid: weight alpha of the asymmetric target E||W_hat X_hat - W X||^2; the symmetric target gets 1 - alpha (default 1 = the pure asymmetric target; 0 = OBR)")
+    parser.add_argument("--mix-blocks", type=_block_range, default=None, help="drift, --mix-rule grid: apply the drift correction only to decoder blocks FIRST-LAST (inclusive); OBR (alpha = 0) elsewhere. Localization ablation")
+    parser.add_argument("--mix-modules", choices=("all", "attn", "mlp_in", "mlp_out"), default="all", help="drift, --mix-rule grid: apply the drift correction only to attn (q/k/v/o), mlp_in (gate/up) or mlp_out (down); OBR (alpha = 0) elsewhere")
+    parser.add_argument("--mix-rule", choices=("auto", "grid"), default=None, help="drift: auto (default) = per layer group, alpha = one Gauss-Newton step of the KL to the full-precision model on held-out C4 + WikiText-2 train text along the dense drift correction, through the full-precision later blocks, clipped to [0, 1] (docs/auto-derivation.md); grid = one global --mix-asym weight (the sweep and the ablations; --mix-asym 0 = OBR)")
     parser.add_argument("--comp-stages", type=int, choices=(1, 2), default=2, help="2 (default) = OBR's two-stage solve; 1 = pruning compensation only, then --quant on every retained weight (the quantization-backend ablation: rtn = plain rounding, gptq = GPTQ everywhere)")
     parser.add_argument("--rotation", choices=("hadamard", "none"), default="hadamard", help="hadamard=fast global Hadamard; none=identity")
     parser.add_argument("--nsamples", type=int, default=128)
     parser.add_argument("--seqlen", type=int, default=2048)
+    parser.add_argument("--calib-data", choices=("wikitext2", "wt2-alpaca"), default="wt2-alpaca", help="calibration set: wt2-alpaca (default; MGAA's mixed set, Li et al. arXiv 2507.03294: WikiText-2 train + Alpaca in equal shares, same total size; data/calib/alpaca-train.jsonl) or wikitext2 (WikiText-2 train only, the FlatQuant / OBR protocol; the calibration ablation)")
     parser.add_argument("--batch-size", type=int, default=16, help="batch size for calibration, PPL, zero-shot, and e2e")
     parser.add_argument("--damping", type=float, default=0.01)
     parser.add_argument("--seed", type=int, default=42)
@@ -134,20 +134,19 @@ def _add_benchmark_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def _mixture(args: argparse.Namespace) -> dict:
-    """QDrift's mixture settings.  ``--comp drift`` sets the per-layer
-    weights by ``prec`` unless ``--mix-rule grid`` is given; grid weights are
-    never selected implicitly, so a ``--mix-asym 1 --mix-clean 0`` command
-    without ``--mix-rule grid`` fails instead of silently becoming ``prec``."""
+    """QDrift's drift-weight settings.  ``--comp drift`` sets the per-layer
+    weights by ``auto`` unless ``--mix-rule grid`` is given; grid weights are
+    never selected implicitly, so a ``--mix-asym 1`` command
+    without ``--mix-rule grid`` fails instead of silently becoming ``auto``."""
     explicit = (
-        args.mix_asym is not None or args.mix_clean is not None
+        args.mix_asym is not None
         or args.mix_blocks is not None or args.mix_modules != "all"
     )
-    rule = args.mix_rule or ("prec" if args.comp == "drift" else "grid")
+    rule = args.mix_rule or ("auto" if args.comp == "drift" else "grid")
     if rule != "grid" and explicit:
-        raise SystemExit("--mix-asym/--mix-clean/--mix-blocks/--mix-modules need --mix-rule grid")
+        raise SystemExit("--mix-asym/--mix-blocks/--mix-modules need --mix-rule grid")
     return {
         "mix_asym": 1.0 if args.mix_asym is None else args.mix_asym,
-        "mix_clean": 0.0 if args.mix_clean is None else args.mix_clean,
         "mix_blocks": args.mix_blocks,
         "mix_modules": args.mix_modules,
         "mix_rule": rule,
@@ -195,6 +194,7 @@ def _build_recipe(args: argparse.Namespace) -> CompressionRecipe:
         nsamples=args.nsamples,
         seqlen=args.seqlen,
         batch_size=args.batch_size,
+        calib_data=args.calib_data,
         pairwise_fraction=args.pairwise_fraction,
     )
 

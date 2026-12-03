@@ -33,7 +33,11 @@ from safetensors.torch import load_file, save_file
 
 from qdrift.compress.recipe import CompressionRecipe, variant_recipes
 from qdrift.compress.runs import run_metadata
-from qdrift.data.dataloader import make_calibration_chunks
+from qdrift.data.dataloader import (
+    get_c4_train,
+    get_wikitext2_heldout,
+    make_calibration_chunks,
+)
 from qdrift.mechanisms import LayerStats, OBRMechanism
 from qdrift.data.tokenizer import load_tokenizer
 from qdrift.models.backbone import load_backbone, quantizable_linear_layers
@@ -51,11 +55,10 @@ from qdrift.obr.calibrate import (
     layer_groups,
 )
 from qdrift.obr.drift import (
-    depth_weight,
-    prec_mixture,
+    correction,
+    drift_moments,
     drift_weight,
-    ledoit_wolf_intensity,
-    mixture_hessians,
+    weighted_drift,
 )
 from qdrift.obr.obr import compensate_pruning_error, split_mask
 from qdrift.prune.criteria import (
@@ -90,82 +93,143 @@ _STREAM_HESSIAN_ELEMENTS = 1 << 27
 _HESSIAN_STREAM_ROWS = 4096
 
 
-def _mix(recipe: CompressionRecipe, names: str | list[str] | None) -> tuple[float, float]:
-    """QDrift's mixture weights ``(alpha, gamma)`` for a layer, or for a group
-    of layers sharing one input; only read under ``drift``."""
+def _mix(recipe: CompressionRecipe, names: str | list[str] | None) -> float:
+    """QDrift's weight ``alpha`` for a layer, or for a group of layers sharing
+    one input; only read under ``drift``."""
     if names is None or isinstance(names, str):
         return recipe.compensation.mix_for(names)
     mixes = {recipe.compensation.mix_for(name) for name in names}
     if len(mixes) != 1:
-        raise ValueError(f"layers sharing one input get different mixtures: {names}")
+        raise ValueError(f"layers sharing one input get different weights: {names}")
     return mixes.pop()
 
 
 def _dual_path(recipe: CompressionRecipe) -> bool:
-    """QDrift needs the full-precision stream unless its mixture is OBR's."""
+    """QDrift needs the full-precision stream unless its weight is OBR's (0)."""
     comp = recipe.compensation
     return comp.method == "drift" and (
-        comp.mix_rule != "grid" or comp.mix_asym > 0.0 or comp.mix_clean > 0.0
+        comp.mix_rule != "grid" or comp.mix_asym > 0.0
     )
 
 
+# ``auto``'s held-out set: sequences of each domain (docs/auto-derivation.md).
+AUTO_HELDOUT = 32
+
+
 @torch.no_grad()
-def _mixture_moments(
-    fp_input: torch.Tensor,
-    compressed_input: torch.Tensor,
+def _suffix_kl(
+    model: torch.nn.Module,
+    stream: SequentialCalibration,
+    reference: list[torch.Tensor] | None,
     device: str,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """``H_Xhat``, the first calibration half's ``H_Xhat`` and ``H_X``
-    (pipeline layout: rows are tokens, in sequence order, so the halves split
-    the calibration sequences)."""
-    total = int(fp_input.shape[0])
-    width = int(fp_input.shape[-1])
-    half_rows = total // 2
-    hessian = torch.zeros(width, width, device=device, dtype=torch.float32)
-    half = torch.zeros_like(hessian)
-    hessian_fp = torch.zeros_like(hessian)
-    bounds = sorted({0, half_rows, total} | set(range(0, total, _HESSIAN_STREAM_ROWS)))
-    for start, end in zip(bounds[:-1], bounds[1:]):
-        zhat = compressed_input[start:end].to(device=device, dtype=torch.float32)
-        zfp = fp_input[start:end].to(device=device, dtype=torch.float32)
-        block = zhat.t() @ zhat
-        hessian.add_(block)
-        if end <= half_rows:
-            half.add_(block)
-        hessian_fp.add_(zfp.t() @ zfp)
-        del zhat, zfp, block
-    hessian.div_(max(total, 1))
-    half.div_(max(half_rows, 1))
-    hessian_fp.div_(max(total, 1))
-    return hessian, half, hessian_fp
+) -> float | list[torch.Tensor]:
+    """Run the decoder blocks from ``stream.index`` on with their current weights,
+    then the final norm and head, on the held-out hidden states in ``stream``.
+    Without ``reference`` return each sequence's log-probabilities (host,
+    float16); with it, the mean per-token KL(reference || model)."""
+    blocks = list(model.model.layers)[stream.index :]
+    norm, head = model.model.norm, model.lm_head
+    out: list[torch.Tensor] = []
+    total, count, sequence = 0.0, 0, 0
+    for hidden, kwargs in zip(stream.hidden, stream.kwargs, strict=True):
+        state = hidden.to(device)
+        for layer in blocks:
+            value = layer(state, **kwargs)
+            state = value[0] if isinstance(value, (tuple, list)) else value
+        for row in range(state.shape[0]):
+            logp = torch.log_softmax(head(norm(state[row : row + 1])).float(), dim=-1)[0]
+            if reference is None:
+                out.append(logp.to("cpu", torch.float16))
+            else:
+                ref = reference[sequence].to(device=device, dtype=torch.float32)
+                total += float((ref.exp() * (ref - logp)).sum(dtype=torch.float64))
+                count += int(logp.shape[0])
+                del ref
+            sequence += 1
+            del logp
+        del state
+    return out if reference is None else total / max(count, 1)
 
 
 @torch.no_grad()
-def _prec_mix(
+def _newton_alpha(
+    model: torch.nn.Module,
+    layers: dict[str, torch.nn.Linear],
+    names: list[str],
     fp_input: torch.Tensor,
     compressed_input: torch.Tensor,
+    heldout: SequentialCalibration,
+    reference: list[torch.Tensor],
+    damping: float,
     device: str,
     block: int,
-    blocks: int,
-) -> tuple[tuple[float, float], dict[str, float]]:
-    """One layer group's mixture ``(alpha, gamma)`` (docs/mix-decay.md).
+) -> tuple[float, dict[str, float]]:
+    """``auto``'s weight for one layer group (docs/auto-derivation.md, Eq. 4):
+    one Gauss-Newton step, from ``a = 0``, of the held-out KL to the full-precision
+    model along the group's dense drift correction ``delta = -W D H_mu^-1``,
+    measured at the model output through the current block and the still
+    full-precision later blocks, clipped to [0, 1]."""
+    while heldout.index < block:
+        heldout._advance()
+    weight = torch.cat([layers[name].weight.data.detach().to(device, torch.float32) for name in names])
+    hessian, drift = drift_moments(fp_input, compressed_input, device)
+    delta = correction(weight, drift, _damped(hessian, damping))
+    del hessian, drift
+    dense = {name: layers[name].weight.data.detach().clone() for name in names}
+    shifted, row = {}, 0
+    for name in names:
+        rows = int(dense[name].shape[0])
+        shifted[name] = (weight[row : row + rows] + delta[row : row + rows]).to(dense[name].dtype)
+        row += rows
+    norm_delta = float(delta.square().sum())
+    del weight, delta
+    if norm_delta == 0.0:
+        for name in names:
+            layers[name].weight.data = dense[name]
+        return 0.0, {"grad": 0.0, "curv": 0.0, "kl0": float("nan"), "alpha_raw": 0.0}  # no correction
 
-    alpha: the depth weight ``1 - l / (L - 1)`` of block ``l`` of ``L``
-    (:func:`qdrift.obr.drift.depth_weight`).  gamma: the Ledoit-Wolf intensity
-    of shrinking ``H_Xhat`` toward ``H_X``, from the group's calibration
-    statistics, applied to the remaining ``1 - alpha``.
-    """
-    hessian, half, hessian_fp = _mixture_moments(fp_input, compressed_input, device)
-    intensity = ledoit_wolf_intensity(hessian, half, hessian_fp)
-    del hessian, half, hessian_fp
-    torch.cuda.empty_cache()
-    mix = prec_mixture(depth_weight(block, blocks), intensity)
-    return mix, {
-        "alpha": mix[0],
-        "beta": 1.0 - mix[0] - mix[1],
-        "gamma": mix[1],
-        "intensity": intensity,
-    }
+    def set_weights(which: dict[str, torch.Tensor]) -> None:
+        for name in names:
+            layers[name].weight.data = which[name]
+
+    blocks = list(model.model.layers)[heldout.index :]
+    norm, head = model.model.norm, model.lm_head
+
+    def logits(state: torch.Tensor, kwargs: dict) -> torch.Tensor:
+        for layer in blocks:
+            value = layer(state, **kwargs)
+            state = value[0] if isinstance(value, (tuple, list)) else value
+        return state
+
+    grad = curv = kl0 = 0.0
+    count, sequence = 0, 0
+    for hidden, kwargs in zip(heldout.hidden, heldout.kwargs, strict=True):
+        state = hidden.to(device)
+        set_weights(dense)
+        base = logits(state, kwargs)
+        set_weights(shifted)
+        moved = logits(state, kwargs)
+        for r in range(base.shape[0]):
+            z0 = head(norm(base[r : r + 1])).float()[0]
+            dz = head(norm(moved[r : r + 1])).float()[0] - z0
+            logp0 = torch.log_softmax(z0, dim=-1)
+            p0 = logp0.exp()
+            ref = reference[sequence].to(device=device, dtype=torch.float32)
+            pref = ref.exp()
+            mean = (p0 * dz).sum(dim=-1, keepdim=True)
+            grad += float(((pref - p0) * dz).sum(dtype=torch.float64))
+            curv += float((p0 * (dz - mean).square()).sum(dtype=torch.float64))
+            kl0 += float((pref * (ref - logp0)).sum(dtype=torch.float64))
+            count += int(z0.shape[0])
+            sequence += 1
+            del z0, dz, logp0, p0, ref, pref, mean
+        del state, base, moved
+    set_weights(dense)
+    info = {"grad": grad / count, "curv": curv / count, "kl0": kl0 / count}
+    raw = grad / curv if curv > 0.0 else 0.0
+    alpha = min(max(raw, 0.0), 1.0)
+    info["alpha_raw"] = raw
+    return alpha, info
 
 
 def _damped(hessian: torch.Tensor, damping: float) -> torch.Tensor:
@@ -180,18 +244,16 @@ def _hessians_streaming(
     compressed_input: torch.Tensor | None,
     damping: float,
     device: str,
-    mix: tuple[float, float] = (1.0, 0.0),
+    alpha: float = 1.0,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
     """Accumulate the mask/system Hessian and, with a compressed input,
-    QDrift's mixture statistics (qdrift.obr.drift.mixture_hessians)."""
+    QDrift's weighted drift (qdrift.obr.drift.weighted_drift)."""
     total = int(fp_input.shape[0])
     width = int(fp_input.shape[-1])
     # The Hessian is on the compressed path when it is available.
     source = compressed_input if compressed_input is not None else fp_input
     hessian = torch.zeros(width, width, device=device, dtype=torch.float32)
     hessian_diff = torch.zeros_like(hessian) if compressed_input is not None else None
-    clean = compressed_input is not None and mix[1] > 0.0
-    hessian_fp = torch.zeros_like(hessian) if clean else None
     for start in range(0, total, _HESSIAN_STREAM_ROWS):
         end = min(start + _HESSIAN_STREAM_ROWS, total)
         zhat = source[start:end].to(device=device, dtype=torch.float32)
@@ -199,17 +261,12 @@ def _hessians_streaming(
         if hessian_diff is not None:
             zfp = fp_input[start:end].to(device=device, dtype=torch.float32)
             hessian_diff.add_((zhat - zfp).t() @ zhat)
-            if hessian_fp is not None:
-                hessian_fp.add_(zfp.t() @ zfp)
             del zfp
         del zhat
     scale = max(total, 1)
     hessian.div_(scale)
     if hessian_diff is not None:
-        hessian_diff.div_(scale)
-        if hessian_fp is not None:
-            hessian_fp.div_(scale)
-        hessian, hessian_diff = mixture_hessians(hessian, hessian_fp, hessian_diff, *mix)
+        hessian_diff = weighted_drift(hessian_diff.div_(scale), alpha)
     return hessian, _damped(hessian, damping), hessian_diff
 
 
@@ -264,7 +321,7 @@ def _hessians(
     fp_input: torch.Tensor | None,
     compressed_input: torch.Tensor | None,
     damping: float,
-    mix: tuple[float, float] = (1.0, 0.0),
+    alpha: float = 1.0,
 ) -> tuple[torch.Tensor | None, torch.Tensor | None, torch.Tensor | None]:
     if fp_input is None:
         return None, None, None
@@ -274,9 +331,7 @@ def _hessians(
     count = max(fp_input.shape[0], 1)
     hessian_hat = _hessian_from_inputs(compressed_input)
     hessian_diff = (compressed_input - fp_input).t() @ compressed_input / count
-    hessian_fp = _hessian_from_inputs(fp_input) if mix[1] > 0.0 else None
-    hessian, hessian_diff = mixture_hessians(hessian_hat, hessian_fp, hessian_diff, *mix)
-    return hessian, _damped(hessian, damping), hessian_diff
+    return hessian_hat, _damped(hessian_hat, damping), weighted_drift(hessian_diff, alpha)
 
 
 @dataclass
@@ -411,10 +466,10 @@ def _quantize_layer(
     if recipe.compensation.method != "none":
         if hessian_system is None or hessian_raw is None:
             raise ValueError("compensation requires calibration inputs")
-        if _dual_path(recipe) and _mix(recipe, name)[0] > 0.0 and hessian_diff is None:
+        if _dual_path(recipe) and _mix(recipe, name) > 0.0 and hessian_diff is None:
             raise ValueError("QDrift requires dual-path calibration inputs")
-        # Under QDrift, hessian_system is the mixture's system and
-        # hessian_diff its weighted drift matrix (qdrift.obr.drift).
+        # Under QDrift, hessian_system is OBR's system and hessian_diff the
+        # weighted drift matrix alpha D (qdrift.obr.drift).
         stats = LayerStats(
             mean_diag=mean_diag,
             system=hessian_system,
@@ -835,9 +890,23 @@ def compress(
         tokenizer,
         nsamples=recipe.nsamples,
         seqlen=recipe.seqlen,
+        dataset=recipe.calib_data,
         seed=recipe.rotation.seed,
     )
     chunks = _batch_chunks(chunks, recipe.batch_size)
+    auto = recipe.compensation.mix_rule == "auto"
+    if auto and pool.size > 1:
+        raise ValueError("--mix-rule auto runs on one device")
+    heldout_record: dict[str, object] | None = None
+    if auto:
+        c4_heldout, c4_heldout_record = get_c4_train(
+            AUTO_HELDOUT, recipe.seqlen, tokenizer, seed=recipe.rotation.seed
+        )
+        wikitext_heldout = get_wikitext2_heldout(
+            AUTO_HELDOUT, recipe.seqlen, tokenizer, recipe.rotation.seed, recipe.nsamples
+        )
+        heldout_chunks = _batch_chunks(c4_heldout + wikitext_heldout, recipe.batch_size)
+        heldout_record = {"c4": c4_heldout_record, "wikitext2_train": AUTO_HELDOUT}
     groups = layer_groups(model, layers)
     needs_pairwise_selection = (
         recipe.prune.structure in ("2:4", "4:8")
@@ -894,6 +963,15 @@ def compress(
             )
             # Re-run calibration from the start; the sensitivity pass only read inputs.
             sequential = replay()
+    heldout: SequentialCalibration | None = None
+    reference: list[torch.Tensor] | None = None
+    if auto:
+        heldout_start = capture_calibration_start(model, [], heldout_chunks, main_device)
+        heldout = SequentialCalibration(model, heldout_start, park=True)
+        del heldout_start, heldout_chunks
+        # The full-precision model's log-probabilities on the held-out set.
+        reference = _suffix_kl(model, heldout, None, main_device)
+        torch.cuda.empty_cache()
 
     qparams = qrange(recipe.weight.bits, recipe.weight.grid)
     tensors: dict[str, torch.Tensor] = {}
@@ -934,22 +1012,23 @@ def compress(
             block = _capture_block(group.capture)
             if block is None:
                 raise ValueError(f"no decoder block index in {group.capture}")
-            mix, info = _prec_mix(
-                fp_input, compressed_input, main_device, block, len(model.model.layers)
+            alpha, step = _newton_alpha(
+                model, layers, names, fp_input, compressed_input, heldout, reference,
+                recipe.compensation.damping, main_device, block,
             )
+            info = {"alpha": alpha, **step}
             comp = recipe.compensation
             recipe = replace(
                 recipe,
                 compensation=replace(
                     comp,
-                    mix_table=comp.mix_table + tuple((n, mix[0], mix[1]) for n in names),
+                    mix_table=comp.mix_table + tuple((n, alpha) for n in names),
                 ),
             )
             mix_meta.update({n: info for n in names})
             print(
-                f"mix-{recipe.compensation.mix_rule} {','.join(names)} alpha={info['alpha']:.4f} "
-                f"beta={info['beta']:.4f} gamma={info['gamma']:.4f} "
-                f"lw={info['intensity']:.4f}",
+                f"mix-auto {','.join(names)} alpha={info['alpha']:.4f} "
+                f"raw={info['alpha_raw']:.4f} kl0={info['kl0']:.5f}",
                 flush=True,
             )
         if (
@@ -1233,6 +1312,8 @@ def compress(
     for name, info in mix_meta.items():
         layer_meta[name]["mix"] = info
     config["layers"] = layer_meta
+    if heldout_record is not None:
+        config["heldout"] = heldout_record
     if run is not None:
         config["run"] = run_metadata(recipe, layer_meta)
     config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
@@ -1433,6 +1514,7 @@ def write_fp16_baseline(
             tokenizer,
             nsamples=recipe.nsamples,
             seqlen=recipe.seqlen,
+            dataset=recipe.calib_data,
             seed=recipe.rotation.seed,
         )
         chunks = _batch_chunks(chunks, recipe.batch_size)

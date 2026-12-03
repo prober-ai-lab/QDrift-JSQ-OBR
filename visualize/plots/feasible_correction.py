@@ -53,7 +53,7 @@ def selected_alpha(model: str, pattern: str) -> float | None:
     if not tags:
         return None
     _, _, sel = T.select(tags)
-    return (T.mix_of(sel["calibration"]) or (0.0, 0.0))[0]
+    return T.alpha_of(sel["calibration"]) or 0.0
 
 
 def feasible_figure(model: str) -> None:

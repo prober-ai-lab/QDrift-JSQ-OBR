@@ -27,18 +27,17 @@ objective that compensation minimizes.
 
 OBR fits each layer to the input *drifted* by the already compressed prefix, so the drift it
 inherits is never corrected. Correcting that drift fully (the asymmetric, GPTAQ-style target)
-can make the model worse: at 70% sparsity it does so on all three models. QDrift instead minimizes a constrained mixture of three
+can make the model worse: at 70% sparsity it does so on all three models. QDrift instead minimizes a constrained mixture of two
 targets:
 
 $$
 \min_{\hat W}\ \alpha\,\underbrace{\mathbb E\|\hat W\hat X - WX\|^2}_{\text{asymmetric}}
-\;+\;\beta\,\underbrace{\mathbb E\|\hat W\hat X - W\hat X\|^2}_{\text{OBR (symmetric)}}
-\;+\;\gamma\,\underbrace{\mathbb E\|\hat W X - WX\|^2}_{\text{clean input}},
-\qquad \beta = 1-\alpha-\gamma .
+\;+\;(1-\alpha)\,\underbrace{\mathbb E\|\hat W\hat X - W\hat X\|^2}_{\text{OBR (symmetric)}},
+\qquad \alpha\in[0,1].
 $$
 
-The mixture collapses to one Hessian and one per-row target, so OBR's solver, both of its stages,
-GPTQ and the mask score all run unchanged. Setting $(\alpha,\gamma)=(0,0)$ gives OBR exactly.
+The mixture keeps OBR's Hessian and shifts each row's target, so OBR's solver, both of its stages,
+GPTQ and the mask score all run unchanged. Setting $\alpha=0$ gives OBR exactly.
 
 <p align="center">
   <img src="figs/png/method__qdrift_pipeline__all__overview.png" width="92%"
@@ -48,13 +47,16 @@ GPTQ and the mask score all run unchanged. Setting $(\alpha,\gamma)=(0,0)$ gives
   steps, which run unchanged.</em></sub>
 </p>
 
-The weights need no search (`--mix-rule prec`, the default). The asymmetric weight is a fixed
-depth schedule, $\alpha_\ell=1-\ell/(L-1)$ for block $\ell$ of $L$: full drift correction in the first
-block, none in the last. It was selected empirically on LLaMA-2-7B and is not derived from the
-objective or from calibration statistics.
-The clean weight is computed per layer group from its calibration statistics: $\gamma_\ell=(1-\alpha_\ell)\lambda^*_\ell$, with $\lambda^*_\ell$ the Ledoit–Wolf shrinkage
-intensity. A global $(\alpha,\gamma)$ grid point remains
-available (`--mix-rule grid`); the grid search is compared with `prec` on LLaMA-2-7B.
+The weights need no search (`--mix-rule auto`, the default). Each layer group's $\alpha$ is one
+Gauss–Newton step, along the group's dense drift correction, of the KL divergence from the
+full-precision model's output to the compressed model's output on held-out C4 and WikiText-2 train
+text, clipped to $[0,1]$. A global constant $\alpha$ remains available (`--mix-rule grid`; $\alpha=0$
+is OBR).
+
+Calibration uses MGAA's mixed set (Li et al., [arXiv 2507.03294](https://arxiv.org/abs/2507.03294)):
+WikiText-2 train and Alpaca in equal shares, 128 sequences of 1024 tokens in total
+(`--calib-data wt2-alpaca`, the default; run names carry `c128x1024wa`). WikiText-2 alone
+(`--calib-data wikitext2`) is the calibration ablation.
 
 A second, independent contribution is an **exact block-sequential selection of pairwise 4:8
 masks**, the only sparse layout that INT4 sparse tensor cores execute. It costs the same as GPTQ.
@@ -164,9 +166,10 @@ The flags that matter most:
 | Flag | Meaning |
 |---|---|
 | `--comp {none,obr,drift}` | Compensation objective. `drift` is the QDrift mixture. |
-| `--mix-rule {prec,grid}` | `prec` (default for `drift`) uses the depth schedule α = 1 − ℓ/(L−1) and computes γ from each layer group's calibration statistics; run names end in `qdrift-prec`. `grid` uses one global pair, named by the point, e.g. `qdrift-a0.25c0` (grid search and ablations). |
-| `--mix-asym α`, `--mix-clean γ` | Grid-point mixture weights (`--mix-rule grid`). `(0, 0)` is OBR and `(1, 0)` the pure asymmetric target. |
-| `--mix-blocks A-B`, `--mix-modules {attn,mlp_in,mlp_out}` | With `--mix-rule grid`: apply the mixture only to some layers, with OBR elsewhere (localization ablation). |
+| `--mix-rule {auto,grid}` | `auto` (default for `drift`) sets each layer group's α by one Gauss–Newton step of the held-out KL to the full-precision model; run names end in `qdrift-auto`. `grid` uses one global α, named by it, e.g. `qdrift-a0.25` (grid search and ablations). |
+| `--calib-data {wt2-alpaca,wikitext2}` | Calibration set: MGAA's WikiText-2 + Alpaca mix (default) or WikiText-2 only (ablation). |
+| `--mix-asym α` | Constant drift weight (`--mix-rule grid`). `0` is OBR and `1` the pure asymmetric target. |
+| `--mix-blocks A-B`, `--mix-modules {attn,mlp_in,mlp_out}` | With `--mix-rule grid`: apply the drift correction only to some layers, with OBR elsewhere (localization ablation). |
 | `--structure {unstructured,2:4,4:8}`, `--sparsity` | Sparsity pattern and level. |
 | `--pairwise-fraction f` | Share of 2:4 / 4:8 layers using the hardware pairwise layout. `1.0` = every layer, the only INT4-deployable choice. |
 | `--mask-select {score,obs}` | N:M mask from the criterion score, or the exact block-sequential selection. |
@@ -203,7 +206,7 @@ python visualize/plots/paper_figures.py    # figs/png/*.png · figs/pdf/*.pdf
 ```
 
 - **Protocol.** WikiText-2 only: calibrate on train and report test at sequence length 2048. The
-  grid search selects $(\alpha,\gamma)$ on validation. The depth schedule was chosen on three
+  grid search selects $\alpha$ on validation. The depth schedule was chosen on three
   LLaMA-2-7B settings (seed 42) with test results visible.
 - **Determinism.** `figs/` and `tables/` are committed. An unchanged rebuild can change the bytes
   of a figure PDF without changing the figure; compare the PNGs.

@@ -315,10 +315,10 @@ MIX_MODULES = {
     "mlp_in": ("mlp.gate_proj", "mlp.up_proj"),
     "mlp_out": ("mlp.down_proj",),
 }
-# Mixture-weight rules (``CompensationSpec.mix_rule``).
-MIX_RULES = ("grid", "prec")
-# ``prec``'s alpha rule, recorded in the config (qdrift.obr.drift.depth_weight).
-PREC_ALPHA = "depth"
+# Mixture-weight rules (``CompensationSpec.mix_rule``): ``auto`` (QDrift's default) or ``grid``.
+MIX_RULES = ("grid", "auto")
+# ``auto``'s alpha rule, recorded in the config as part of the checkpoint id.
+AUTO_ALPHA = "newton-kl-v32c4+32wt2"
 _BLOCK_RE = re.compile(r"layers\.(\d+)\.")
 
 
@@ -328,31 +328,28 @@ class CompensationSpec:
 
     ``method`` ``none`` keeps the pruned, rounded weights; ``obr`` is OBR's
     symmetric objective ``E||W_hat X_hat - W X_hat||^2`` on the sequentially
-    propagated input ``X_hat``; ``drift`` is QDrift's mixture
+    propagated input ``X_hat``; ``drift`` is QDrift's objective
 
-        alpha E||W_hat X_hat - W X||^2 + beta E||W_hat X_hat - W X_hat||^2
-        + gamma E||W_hat X - W X||^2,
+        alpha E||W_hat X_hat - W X||^2 + (1 - alpha) E||W_hat X_hat - W X_hat||^2,
 
-    ``X`` the full-precision input, ``alpha = mix_asym``,
-    ``gamma = mix_clean`` and ``beta = 1 - alpha - gamma``
-    (docs/qdrift.md).  ``alpha = 1, gamma = 0`` is the pure asymmetric target and
-    ``alpha = gamma = 0`` is OBR.  ``alpha`` (no relation to ``mix_asym``) is
-    OBR's early/late column split.
+    ``X`` the full-precision input and ``alpha = mix_asym`` (docs/qdrift.md).
+    ``alpha = 1`` is the pure asymmetric target and ``alpha = 0`` is OBR.  The
+    field ``alpha`` (no relation to ``mix_asym``) is OBR's early/late column split.
 
     ``mix_blocks`` (inclusive decoder-block range) and ``mix_modules``
     (``attn`` = q/k/v/o, ``mlp_in`` = gate/up, ``mlp_out`` = down) restrict the
-    mixture to a subset of layers; every other layer gets ``(0, 0)``, i.e. OBR.
+    drift correction to a subset of layers; every other layer gets ``0``, i.e. OBR.
     This is the localization ablation; the defaults apply it everywhere.
 
-    ``mix_rule`` selects the weights.  ``prec`` (QDrift's default) sets each
-    layer group's ``(alpha, gamma)`` during compression: ``alpha`` falls
-    linearly with the block index, ``1 - l / (L - 1)``
-    (qdrift.obr.drift.depth_weight), and ``gamma`` is, from the group's
-    calibration statistics, the Ledoit-Wolf share of ``H_Xhat`` toward ``H_X`` on the
-    remaining ``1 - alpha``; ``mix_asym`` / ``mix_clean`` are then ignored and
-    ``mix_table`` holds the resulting ``(name, alpha, gamma)`` rows, filled by the
-    pipeline, never by hand.  ``grid`` uses the global ``mix_asym`` /
-    ``mix_clean`` (one point of the grid search, and the ablations).
+    ``mix_rule`` selects the weights.  ``auto`` (QDrift's default) computes each
+    layer group's ``alpha`` during compression as one Gauss-Newton step of the KL
+    divergence to the full-precision model on held-out C4 + WikiText-2 train text,
+    along the group's dense drift correction, measured at the model output through
+    the still full-precision later blocks, clipped to [0, 1]
+    (docs/auto-derivation.md, Eq. 4); ``mix_asym`` is then ignored and
+    ``mix_table`` holds the resulting ``(name, alpha)`` rows, filled by the
+    pipeline, never by hand.  ``grid`` uses the global ``mix_asym`` (a constant
+    weight: the sweep, the ablations, and OBR as ``alpha = 0``).
 
     ``stages = 1`` (the quantization-backend ablation) keeps only the pruning
     compensation and then quantizes every retained weight with
@@ -365,11 +362,10 @@ class CompensationSpec:
     alpha: float = 0.5
     damping: float = 0.01
     mix_asym: float = 1.0
-    mix_clean: float = 0.0
     mix_blocks: tuple[int, int] | None = None
     mix_modules: str = "all"
     mix_rule: str = "grid"
-    mix_table: tuple[tuple[str, float, float], ...] = ()
+    mix_table: tuple[tuple[str, float], ...] = ()
     stages: int = 2
 
     def validate(self) -> None:
@@ -379,8 +375,8 @@ class CompensationSpec:
             raise ValueError("compensation alpha must be in [0, 1]")
         if self.damping < 0.0:
             raise ValueError("damping must be non-negative")
-        if self.mix_asym < 0.0 or self.mix_clean < 0.0 or self.mix_asym + self.mix_clean > 1.0:
-            raise ValueError("mixture weights need mix_asym, mix_clean >= 0 and mix_asym + mix_clean <= 1")
+        if not 0.0 <= self.mix_asym <= 1.0:
+            raise ValueError("the drift weight mix_asym must be in [0, 1]")
         if self.stages not in (1, 2):
             raise ValueError("compensation stages must be 1 or 2")
         if self.stages != 2 and self.method == "none":
@@ -399,25 +395,25 @@ class CompensationSpec:
             if self.method != "drift":
                 raise ValueError(f"--mix-rule {self.mix_rule} needs --comp drift")
             if not (self.is_default_mix() and self.is_global_mix()):
-                raise ValueError(f"--mix-rule {self.mix_rule} derives the weights; do not set --mix-asym/--mix-clean/--mix-blocks/--mix-modules")
+                raise ValueError(f"--mix-rule {self.mix_rule} derives the weights; do not set --mix-asym/--mix-blocks/--mix-modules")
 
     def is_default_mix(self) -> bool:
-        """The default weights (``alpha = 1, gamma = 0``)."""
-        return self.mix_asym == 1.0 and self.mix_clean == 0.0
+        """The default weight (``alpha = 1``)."""
+        return self.mix_asym == 1.0
 
     def is_global_mix(self) -> bool:
         """The mixture applies to every layer (no localization)."""
         return self.mix_blocks is None and self.mix_modules == "all"
 
-    def mix_for(self, name: str | None) -> tuple[float, float]:
-        """``(alpha, gamma)`` of layer ``name``: the mixture inside the scope,
-        OBR's ``(0, 0)`` outside it."""
+    def mix_for(self, name: str | None) -> float:
+        """``alpha`` of layer ``name``: the weight inside the scope, OBR's ``0``
+        outside it."""
         for row in self.mix_table:
             if row[0] == name:
-                return (row[1], row[2])
+                return row[1]
         if self.mix_rule != "grid":
-            raise ValueError(f"no prec mixture for layer {name}")
-        mix = (self.mix_asym, self.mix_clean)
+            raise ValueError(f"no auto weight for layer {name}")
+        mix = self.mix_asym
         if self.is_global_mix():
             return mix
         if name is None:
@@ -428,21 +424,21 @@ class CompensationSpec:
                 raise ValueError(f"no decoder block index in layer name {name}")
             block = int(match.group(1))
             if not self.mix_blocks[0] <= block <= self.mix_blocks[1]:
-                return (0.0, 0.0)
+                return 0.0
         if self.mix_modules != "all" and not any(
             key in name for key in MIX_MODULES[self.mix_modules]
         ):
-            return (0.0, 0.0)
+            return 0.0
         return mix
 
     def mix_tag(self) -> str:
-        """``-a{alpha}c{gamma}`` for non-default mixture weights, then
+        """``-a{alpha}`` for a non-default weight, then
         ``-L{first}-{last}`` / ``-M{modules}`` for a localized mixture."""
         if self.method != "drift":
             return ""
         if self.mix_rule != "grid":
             return f"-{self.mix_rule}"
-        tag = "" if self.is_default_mix() else f"-a{self.mix_asym:g}c{self.mix_clean:g}"
+        tag = "" if self.is_default_mix() else f"-a{self.mix_asym:g}"
         if self.mix_blocks is not None:
             tag += f"-L{self.mix_blocks[0]}-{self.mix_blocks[1]}"
         if self.mix_modules != "all":
@@ -463,7 +459,6 @@ class CompensationSpec:
         # checkpoints do not change.
         if not self.is_default_mix():
             data["mix_asym"] = self.mix_asym
-            data["mix_clean"] = self.mix_clean
         if self.mix_blocks is not None:
             data["mix_blocks"] = list(self.mix_blocks)
         if self.mix_modules != "all":
@@ -471,9 +466,8 @@ class CompensationSpec:
         # The grid rule stays implicit so the ids of the grid checkpoints do not change.
         if self.mix_rule != "grid":
             data["mix_rule"] = self.mix_rule
-            # Part of the checkpoint id: checkpoints of the earlier prec rule,
-            # alpha = eps / (s + eps), carry no such key and never match.
-            data["mix_alpha"] = PREC_ALPHA
+            # Part of the checkpoint id.
+            data["mix_alpha"] = AUTO_ALPHA
         # Two stages stay implicit so the ids of existing checkpoints do not change.
         if self.stages != 2:
             data["stages"] = self.stages
@@ -486,7 +480,6 @@ class CompensationSpec:
             alpha=float(data.get("alpha", 0.5)),
             damping=float(data.get("damping", 0.01)),
             mix_asym=float(data.get("mix_asym", 1.0)),
-            mix_clean=float(data.get("mix_clean", 0.0)),
             mix_blocks=(
                 tuple(int(b) for b in data["mix_blocks"])
                 if data.get("mix_blocks") is not None
@@ -512,6 +505,8 @@ class CompressionRecipe:
     nsamples: int = 128
     seqlen: int = 2048
     batch_size: int = 16
+    # MGAA's mixed set is the default; ``wikitext2`` is the calibration ablation.
+    calib_data: str = "wt2-alpaca"
     max_layers: int = 0
     pairwise_fraction: float = 0.4
     pairwise_threshold: float = 0.0
@@ -530,6 +525,8 @@ class CompressionRecipe:
             raise ValueError("seqlen must be positive")
         if self.batch_size <= 0:
             raise ValueError("batch_size must be positive")
+        if self.calib_data not in ("wikitext2", "wt2-alpaca"):
+            raise ValueError("calib_data must be wikitext2 or wt2-alpaca")
         if self.max_layers < 0:
             raise ValueError("max_layers must be non-negative")
         if not 0.0 <= self.pairwise_fraction <= 1.0:
@@ -548,6 +545,8 @@ class CompressionRecipe:
                 "nsamples": self.nsamples,
                 "seqlen": self.seqlen,
                 "batch_size": self.batch_size,
+                # WikiText-2 stays implicit so the ids of the WikiText-2 checkpoints do not change.
+                **({} if self.calib_data == "wikitext2" else {"dataset": self.calib_data}),
             },
             "max_layers": self.max_layers,
             "pairwise_fraction": self.pairwise_fraction,
@@ -567,6 +566,8 @@ class CompressionRecipe:
             nsamples=int(calib.get("nsamples", 128)),
             seqlen=int(calib.get("seqlen", 2048)),
             batch_size=int(calib.get("batch_size", 16)),
+            # Configs written before the mixed set existed carry no key: WikiText-2.
+            calib_data=str(calib.get("dataset", "wikitext2")),
             max_layers=int(data.get("max_layers", 0)),
             pairwise_fraction=float(data.get("pairwise_fraction", 0.4)),
             pairwise_layers=tuple(
@@ -716,7 +717,7 @@ def fp16_recipe(
         kv_cache=replace(recipe.kv_cache, k_bits=16, v_bits=16),
         prune=replace(recipe.prune, sparsity=sparsity, structure=structure),
         compensation=replace(
-            recipe.compensation, method="none", mix_asym=1.0, mix_clean=0.0,
+            recipe.compensation, method="none", mix_asym=1.0,
             mix_blocks=None, mix_modules="all", mix_rule="grid", mix_table=(),
             stages=2,
         ),
@@ -744,7 +745,7 @@ def sparse_recipe(recipe: CompressionRecipe) -> CompressionRecipe:
     return replace(
         sparse,
         compensation=replace(
-            recipe.compensation, method="obr", mix_asym=1.0, mix_clean=0.0,
+            recipe.compensation, method="obr", mix_asym=1.0,
             mix_blocks=None, mix_modules="all", mix_rule="grid", mix_table=(),
             stages=2,
         ),

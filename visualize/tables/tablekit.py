@@ -9,8 +9,8 @@ and ``tables/pdf/<name>.pdf`` -- the same fragment compiled standalone with
 in ``visualize/plots/style.py`` (``figs/png/<name>.png`` + ``figs/pdf/<name>.pdf``).
 
 Numbers are pulled live from the v2 result records so a table never drifts from
-the campaign.  QDrift is the ``--mix-rule prec`` run
-(``qdrift-prec``, ``qdrift_of``).  The fixed-weight grid
+the campaign.  QDrift is the ``--mix-rule auto`` run
+(``qdrift-auto``, ``qdrift_of``).  The fixed-weight grid
 (LLaMA-2-7B) is compared with it through ``select``, which picks the grid point
 with the lowest WikiText-2 *validation* perplexity.  Every ``vs OBR`` delta is
 computed on the reported *test* perplexity.
@@ -43,9 +43,9 @@ PENDING = "--"
 # Calibration seeds of the seed study; a mean is shown only when all of them are in.
 SEEDS = (0, 1, 42)
 
-TAG_RE = re.compile(r"^qdrift-a(?P<alpha>[0-9.]+)c(?P<gamma>[0-9.]+)$")
-# QDrift, with the per-layer mixture of --mix-rule prec (the default).
-PREC_TAG = "qdrift-prec"
+TAG_RE = re.compile(r"^qdrift-a(?P<alpha>[0-9.]+)$")
+# QDrift, with the per-layer mixture of --mix-rule auto (the default).
+AUTO_TAG = "qdrift-auto"
 
 # Display names for the bit-width tag of a setting.
 BITS_LABEL = {"W4A4": "W4A4KV4", "W4A16": "W4A16", "W2A16": "W2A16 g128"}
@@ -63,23 +63,23 @@ _STANDALONE = r"""\documentclass[border=6pt]{standalone}
 # --------------------------------------------------------------------------- #
 # Loading
 # --------------------------------------------------------------------------- #
-def mix_of(tag: str | None) -> tuple[float, float] | None:
-    """The ``(alpha, gamma)`` of a calibration tag, or ``None`` if not a grid tag."""
+def alpha_of(tag: str | None) -> float | None:
+    """The constant ``alpha`` of a calibration tag, or ``None`` if not a grid tag."""
     if tag == "seq":
-        return (0.0, 0.0)
+        return 0.0
     if tag == "qdrift":
-        return (1.0, 0.0)
+        return 1.0
     match = TAG_RE.match(tag or "")
     if match:
-        return (float(match["alpha"]), float(match["gamma"]))
+        return float(match["alpha"])
     return None
 
 
 def load_runs(folder: Path | str = RESULTS_V2) -> dict[tuple, dict[str, dict]]:
     """Group v2 records by ``(model, bits, pattern, calib)`` -> ``{tag: record}``.
 
-    Only QDrift (``qdrift-prec``) and records on the fixed mixture grid (``seq``,
-    ``qdrift``, ``qdrift-a*c*``) are kept; localization and diagnostic tags are
+    Only QDrift (``qdrift-auto``) and records on the constant-alpha grid (``seq``,
+    ``qdrift``, ``qdrift-a*``) are kept; localization and diagnostic tags are
     dropped.  When several
     seeds of the same point exist they are stored under ``tag`` with a seed
     suffix (``tag@seed``) so callers can still find a single representative
@@ -90,7 +90,7 @@ def load_runs(folder: Path | str = RESULTS_V2) -> dict[tuple, dict[str, dict]]:
         record = json.loads(path.read_text(encoding="utf-8"))
         ppl = record.get("ppl")
         tag = record.get("calibration")
-        if not ppl or "wikitext2" not in ppl or (mix_of(tag) is None and tag != PREC_TAG):
+        if not ppl or "wikitext2" not in ppl or (alpha_of(tag) is None and tag != AUTO_TAG):
             continue
         key = (
             record.get("model"),
@@ -112,7 +112,7 @@ def compress_times(model: str, bits: str, pattern: str) -> tuple[float, float] |
         key = (record["model"], f"W{record['wbits']}A{record['abits']}", record["pattern"])
         if key == (model, bits, pattern):
             times[record["calibration"]] = record["compress_s"]
-    return (times["seq"], times[PREC_TAG]) if {"seq", PREC_TAG} <= times.keys() else None
+    return (times["seq"], times[AUTO_TAG]) if {"seq", AUTO_TAG} <= times.keys() else None
 
 
 def _val(record: dict) -> float:
@@ -122,43 +122,40 @@ def _val(record: dict) -> float:
 
 
 def qdrift_of(tags: dict[str, dict]) -> dict | None:
-    """QDrift's record (``prec``, seed 42), or ``None``."""
-    return tags.get(PREC_TAG)
+    """QDrift's record (``auto``, seed 42), or ``None``."""
+    return tags.get(AUTO_TAG)
 
 
-def mean_mix(record: dict) -> tuple[float, float] | None:
-    """Mean ``(alpha, gamma)`` over the compressed layers of a QDrift run,
-    or ``None`` when the record carries no per-layer mixture."""
+def mean_alpha(record: dict) -> float | None:
+    """Mean ``alpha`` over the compressed layers of a QDrift run, or ``None``
+    when the record carries no per-layer weight."""
     mixes = [m["mix"] for m in (record.get("layers") or {}).values() if "mix" in m]
     if not mixes:
         return None
-    return (statistics.mean(m["alpha"] for m in mixes),
-            statistics.mean(m["gamma"] for m in mixes))
+    return statistics.mean(m["alpha"] for m in mixes)
 
 
 def grid_size(tags: dict[str, dict]) -> int:
-    """Number of fixed-weight grid points (OBR included) evaluated at seed 42."""
-    return sum(1 for t in tags if "@" not in t and t != PREC_TAG)
+    """Number of constant-alpha grid points (OBR included) evaluated at seed 42."""
+    return sum(1 for t in tags if "@" not in t and t != AUTO_TAG)
 
 
 def select(tags: dict[str, dict]) -> tuple[dict | None, dict | None, dict | None]:
-    """Return ``(obr, pure, selected)`` records for one fixed-weight grid (seed 42
+    """Return ``(obr, pure, selected)`` records for one constant-alpha grid (seed 42
     only; QDrift's run is not a grid point).
 
-    ``selected`` is the lowest-validation point; ties break toward the smallest
-    mixture (then smaller gamma, then smaller alpha), so OBR wins a true tie and
-    the simpler mixture wins among equal QDrift points.  This keeps the choice
-    reproducible and never worse than OBR on the criterion.  ``pure`` is
-    ``(1, 0)`` or ``None``.
+    ``selected`` is the lowest-validation point; ties break toward the smaller
+    alpha, so OBR wins a true tie.  This keeps the choice reproducible and never
+    worse than OBR on the criterion.  ``pure`` is ``alpha = 1`` or ``None``.
     """
-    seed42 = {t: r for t, r in tags.items() if "@" not in t and t != PREC_TAG}
-    obr = seed42.get("seq") or seed42.get("qdrift-a0c0")
+    seed42 = {t: r for t, r in tags.items() if "@" not in t and t != AUTO_TAG}
+    obr = seed42.get("seq") or seed42.get("qdrift-a0")
     if obr is None:
         return None, None, None
 
     def rank(record: dict) -> tuple:
-        alpha, gamma = mix_of(record["calibration"]) or (0.0, 0.0)
-        return (round(_val(record), 6), alpha + gamma, gamma, alpha)
+        alpha = alpha_of(record["calibration"]) or 0.0
+        return (round(_val(record), 6), alpha)
 
     selected = min(seed42.values(), key=rank)
     return obr, seed42.get("qdrift"), selected

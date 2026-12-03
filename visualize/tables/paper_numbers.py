@@ -17,8 +17,8 @@ Keys are ``/``-separated; ``<m>`` is a model id (``llama2-7b``, ``llama3.1-8b``,
     <m>/<s>/{qd-abs,pure-abs}                         |qd-delta|, |pure-delta| (1 dp)
     <m>/qd-delta-{min,max}                            signed range of qd-delta over a model's rows
     overfit/w4a4-s50/max-abs                          largest |pure-delta| at W4A4KV4 50%
-    <m>/<s>/{mean-alpha,mean-gamma,mean-mix}          QDrift's per-layer mixture, mean over layers
-    llama2-7b/<s>/{grid,grid-val,grid-delta,grid-alpha,grid-gamma,grid-mix,grid-runs}
+    <m>/<s>/mean-alpha                                QDrift's per-layer alpha, mean over layers
+    llama2-7b/<s>/{grid,grid-val,grid-delta,grid-alpha,grid-runs}
                                                       best fixed grid point (validation-selected)
     llama2-7b/<s>/grid-share                          (OBR - QDrift) / (OBR - grid), % of test PPL
     grid-share-{min,max}, grid-runs-{min,max}         over the 7B settings
@@ -37,10 +37,8 @@ Keys are ``/``-separated; ``<m>`` is a model id (``llama2-7b``, ``llama3.1-8b``,
     zs/chance                                         chance level of the six-task average
     time/ratio-{min,max}                              range of the compression-time ratio
     loc/<row>/{ppl,ppl-val,delta}, loc/late-ratio     Table 2 (localization)
-    sweep/a<alpha>/{ppl,ppl-val}                      Table 4 (gamma = 0)
+    sweep/a<alpha>/{ppl,ppl-val}                      Table 4
     mask/{score,exact,qd,mask-gain,qd-delta}          Table 5
-    grid/<s>/a<a>g<g>, grid/s50/spread, grid/s70/worst-ratio, grid/s70/opt{,-mix}  (LLaMA-2-7B)
-    llama2-7b/w4a4-s70/clean{,-val}                   pure clean target (0, 1)
     calib/<size>/<s>/obr                              OBR at other calibration sizes
     drift/<comp>/{ppl,first-above-1,rel-min,rel-max,ratio-min,ratio-max}, drift/dense/ppl
     drift/<comp>/removed-{min,max}                    Fig. 4 right: % of inj.+inh. removed, blocks >= 4
@@ -141,7 +139,7 @@ def main_numbers(n: Numbers, runs) -> None:
         if sel is None:
             missing.add(model)
             n.pending(base, "qd", "qd-val", "qd-delta", "qd-red", "qd-abs",
-                      "mean-alpha", "mean-gamma", "mean-mix")
+                      "mean-alpha")
             continue
         n.ppl(f"{base}/qd", sel)
         delta = T.delta_vs_obr(sel, obr)
@@ -149,16 +147,13 @@ def main_numbers(n: Numbers, runs) -> None:
         n[f"{base}/qd-red"] = f"{abs(delta):.0f}"
         n[f"{base}/qd-abs"] = f"{abs(delta):.1f}"
         model_deltas[model].append(round(delta, 1))
-        mix = T.mean_mix(sel)
-        if mix is not None:
-            n[f"{base}/mean-alpha"], n[f"{base}/mean-gamma"] = f"{mix[0]:.2f}", f"{mix[1]:.2f}"
-            n[f"{base}/mean-mix"] = f"$({mix[0]:.2f},{mix[1]:.2f})$"
+        mean = T.mean_alpha(sel)
+        if mean is not None:
+            n[f"{base}/mean-alpha"] = f"{mean:.2f}"
         if (model, bits, pattern) in P.GRID_SPEC and grid is not obr:
             n.ppl(f"{base}/grid", grid)
             n[f"{base}/grid-delta"] = signed(T.delta_vs_obr(grid, obr))
-            alpha, gamma = T.mix_of(grid["calibration"])
-            n[f"{base}/grid-alpha"], n[f"{base}/grid-gamma"] = f"{alpha:g}", f"{gamma:g}"
-            n[f"{base}/grid-mix"] = f"$({alpha:g},{gamma:g})$"
+            n[f"{base}/grid-alpha"] = f"{T.alpha_of(grid['calibration']):g}"
             n[f"{base}/grid-runs"] = f"{T.grid_size(tags)}"
             o, q, g = (r["ppl"]["wikitext2"] for r in (obr, sel, grid))
             grid_share.append(100 * (o - q) / (o - g))
@@ -186,8 +181,8 @@ def seed_numbers(n: Numbers, runs) -> None:
     ratios, complete = [], True
     for model, bits, pattern in P.SEED_SPEC:
         tags = runs[(model, bits, pattern, P.CALIB)]
-        obr_seeds = T.seeds_of(tags, "seq") or T.seeds_of(tags, "qdrift-a0c0")
-        qd_seeds = T.seeds_of(tags, T.PREC_TAG)
+        obr_seeds = T.seeds_of(tags, "seq") or T.seeds_of(tags, "qdrift-a0")
+        qd_seeds = T.seeds_of(tags, T.AUTO_TAG)
         om, osd = T.mean_sd(obr_seeds)
         base = f"{model}/{setting_id(bits, pattern)}/seed"
         n[f"{base}/obr-mean"], n[f"{base}/obr-sd"] = f"{om:.2f}", f"{osd:.2f}"
@@ -322,10 +317,9 @@ def ablation_numbers(n: Numbers, runs) -> None:
 
     s70 = runs[("llama2-7b", "W4A4", "s70", P.CALIB)]
     for tag, record in s70.items():
-        mix = T.mix_of(tag)
-        if "@" not in tag and mix and mix[1] == 0.0:
-            n.ppl(f"sweep/a{mix[0]:g}/ppl", record)
-    n.ppl("llama2-7b/w4a4-s70/clean", s70["qdrift-a0c1"])
+        alpha = T.alpha_of(tag)
+        if "@" not in tag and alpha is not None:
+            n.ppl(f"sweep/a{alpha:g}/ppl", record)
 
     score = runs[("llama2-7b", "W4A4", "4to8p", P.CALIB)]["seq"]
     obs = runs[("llama2-7b", "W4A4", "4to8p-obs", P.CALIB)]
@@ -339,20 +333,6 @@ def ablation_numbers(n: Numbers, runs) -> None:
     else:
         n.ppl("mask/qd", sel)
         n["mask/qd-delta"] = signed(T.delta_vs_obr(sel, obr))
-
-    axis = (0.0, 0.25, 0.5)
-    for pattern in ("s50", "s70"):
-        tags = runs[("llama2-7b", "W4A4", pattern, P.CALIB)]
-        cells = {T.mix_of(t): T._val(r) for t, r in tags.items()
-                 if "@" not in t and T.mix_of(t) and set(T.mix_of(t)) <= set(axis)}
-        for (a, g), v in cells.items():
-            n[f"grid/{pattern}/a{a:g}g{g:g}"] = f"{v:.2f}"
-        n[f"grid/{pattern}/spread"] = f"{100 * (max(cells.values()) / min(cells.values()) - 1):.1f}"
-        if pattern == "s70":
-            n["grid/s70/worst-ratio"] = f"{max(cells.values()) / cells[(0.0, 0.0)]:.2f}"
-            _, _, best = T.select(tags)
-            a, g = T.mix_of(best["calibration"])
-            n["grid/s70/opt"], n["grid/s70/opt-mix"] = f"{T._val(best):.2f}", f"$({a:g},{g:g})$"
 
     for (model, bits, pattern, calib), tags in runs.items():
         if model == "llama2-7b" and calib != P.CALIB and "seq" in tags:

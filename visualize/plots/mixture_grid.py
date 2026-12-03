@@ -1,22 +1,19 @@
 # Copyright (c) 2026 QDrift Authors. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Figures for the QDrift mixture grid, read from the main campaign results.
+"""Figures for QDrift's constant-alpha grid, read from the main campaign results.
 
 Unlike the minitest figures, this script reads ``results/v2/`` run records
-(one per (alpha, gamma) point) rather than ``results/minitests/``.
+(one per alpha) rather than ``results/minitests/``.
 
-QDrift is the ``qdrift-prec`` run (per-layer mixture set by ``--mix-rule prec``); the fixed (alpha, gamma) grid exists for LLaMA-2-7B.
+QDrift is the ``qdrift-auto`` run (per-layer alpha set by ``--mix-rule auto``); the constant-alpha grid exists for LLaMA-2-7B.
 
 ``delta-vs-obr`` (all models)
-    Test perplexity of QDrift and of the pure asymmetric target (1, 0),
+    Test perplexity of QDrift and of the pure asymmetric target (alpha = 1),
     relative to OBR, for every row of the main table.
 
 ``alpha-profiles`` (LLaMA-2-7B)
-    Validation PPL / OBR along the fixed-alpha grid, with QDrift's
-    per-layer mixture placed at its mean alpha.
-
-``gamma-vs-depth`` (all models)
-    The per-layer gamma_l QDrift uses, averaged per block.
+    Validation PPL / OBR along the constant-alpha grid, with QDrift's
+    per-layer alpha placed at its mean.
 
 ``localization`` (LLaMA-2-7B, W4A4KV4 70%)
     Test-perplexity change against OBR when the pure asymmetric target is
@@ -43,33 +40,33 @@ import tablekit as T  # noqa: E402
 RESULTS_V2 = S.ROOT / "results" / "v2"
 
 
-def _mix_of(name: str) -> tuple[float, float] | None:
-    """Parse (alpha, gamma) from a run file name; None if not a grid point.
+def _alpha_of(name: str) -> float | None:
+    """Parse the constant alpha from a run file name; None if not a grid point.
 
-    ``..._seq_seed42``       -> OBR baseline (0, 0)
-    ``..._qdrift-a0.25c0.5`` -> the explicit mixture point (0.25, 0.5)
-    ``..._qdrift_seed42``    -> the default mixture, which is pure asymmetric (1, 0)
+    ``..._seq_seed42``      -> OBR baseline, alpha = 0
+    ``..._qdrift-a0.25_seed42`` -> alpha = 0.25
+    ``..._qdrift_seed42``   -> the pure asymmetric target, alpha = 1
     """
     if "_seq_seed42" in name:
-        return 0.0, 0.0
-    match = re.search(r"_qdrift-a([0-9.]+)c([0-9.]+)_seed42", name)
+        return 0.0
+    match = re.search(r"_qdrift-a([0-9.]+)_seed42", name)
     if match:
-        return float(match.group(1)), float(match.group(2))
+        return float(match.group(1))
     if "_qdrift_seed42" in name:
-        return 1.0, 0.0
+        return 1.0
     return None
 
 
 def load_points(model: str, setting: str, calib: str = "c128x1024") -> list[dict]:
-    """Every (alpha, gamma) point for one model and setting.
+    """Every constant-alpha point for one model and setting.
 
-    Returns dicts with ``alpha``, ``gamma``, ``test`` and ``val`` perplexity.
+    Returns dicts with ``alpha``, ``test`` and ``val`` perplexity.
     """
     pattern = f"{model}_*_{setting}_{calib}_*seed42.json"
-    points: dict[tuple[float, float], dict] = {}
+    points: dict[float, dict] = {}
     for path in sorted(RESULTS_V2.glob(pattern)):
-        mix = _mix_of(path.name)
-        if mix is None:
+        alpha = _alpha_of(path.name)
+        if alpha is None:
             continue
         payload = json.loads(path.read_text(encoding="utf-8"))
         ppl = payload.get("ppl", {})
@@ -77,20 +74,14 @@ def load_points(model: str, setting: str, calib: str = "c128x1024") -> list[dict
         val = ppl.get("wikitext2_val")
         if test is None or val is None:
             continue
-        alpha, gamma = mix
-        points[(alpha, gamma)] = {
-            "alpha": alpha,
-            "gamma": gamma,
-            "test": float(test),
-            "val": float(val),
-        }
-        print(f"read {path.name}: (a={alpha}, g={gamma}) test={test:.2f} val={val:.2f}")
+        points[alpha] = {"alpha": alpha, "test": float(test), "val": float(val)}
+        print(f"read {path.name}: a={alpha} test={test:.2f} val={val:.2f}")
     return list(points.values())
 
 
-def _prec_record(model: str, setting: str, need_ppl: bool = True) -> dict | None:
+def _auto_record(model: str, setting: str, need_ppl: bool = True) -> dict | None:
     """QDrift's seed-42 record; the mixture weights do not need a perplexity."""
-    path = RESULTS_V2 / f"{model}_obr_{setting}_c128x1024_{T.PREC_TAG}_seed42.json"
+    path = RESULTS_V2 / f"{model}_obr_{setting}_c128x1024_{T.AUTO_TAG}_seed42.json"
     if not path.exists():
         return None
     record = json.loads(path.read_text(encoding="utf-8"))
@@ -101,9 +92,9 @@ def _prec_record(model: str, setting: str, need_ppl: bool = True) -> dict | None
 def ppl_vs_sparsity(model: str, quant: str) -> None:
     """Test perplexity against sparsity for one bit-width.
 
-    Four curves: OBR ``(0, 0)``, the pure asymmetric target ``(1, 0)``, the best
-    fixed grid point (lowest validation PPL on the gamma = 0 line) and QDrift
-    with its per-layer mixture.  The pure target crossing above OBR at
+    Four curves: OBR (alpha = 0), the pure asymmetric target (alpha = 1), the best
+    constant-alpha point (lowest validation PPL) and QDrift with its per-layer
+    alpha.  The pure target crossing above OBR at
     high sparsity is the overfitting story.
     """
     pattern = re.compile(rf"_{quant}_s(\d+)_c128x1024_")
@@ -117,21 +108,20 @@ def ppl_vs_sparsity(model: str, quant: str) -> None:
     rows = []
     for s in sparsities:
         points = load_points(model, f"{quant}_s{s}")
-        by_mix = {(p["alpha"], p["gamma"]): p for p in points}
-        obr = by_mix.get((0.0, 0.0))
-        line = [p for p in points if p["gamma"] == 0.0]
-        selected = min(line, key=lambda p: p["val"]) if line else None
+        by_alpha = {p["alpha"]: p for p in points}
+        obr = by_alpha.get(0.0)
+        selected = min(points, key=lambda p: p["val"]) if points else None
         if obr is None or selected is None:
             continue
-        pure = by_mix.get((1.0, 0.0))
-        prec = _prec_record(model, f"{quant}_s{s}")
+        pure = by_alpha.get(1.0)
+        auto = _auto_record(model, f"{quant}_s{s}")
         rows.append(
             {
                 "s": s / 100,
                 "obr": obr["test"],
                 "selected": selected["test"],
                 "pure": pure["test"] if pure else None,
-                "prec": prec["ppl"]["wikitext2"] if prec else None,
+                "auto": auto["ppl"]["wikitext2"] if auto else None,
                 "alpha": selected["alpha"],
             }
         )
@@ -151,8 +141,8 @@ def ppl_vs_sparsity(model: str, quant: str) -> None:
         ax.annotate(f"$\\alpha{{=}}{r['alpha']:g}$", (r["s"], r["selected"]),
                     textcoords="offset points", xytext=(4, -10), fontsize=6,
                     color=S.SERIES[2])
-    if all(r["prec"] is not None for r in rows):
-        ax.plot(xs, [r["prec"] for r in rows], color=S.COMP_COLOR["drift"],
+    if all(r["auto"] is not None for r in rows):
+        ax.plot(xs, [r["auto"] for r in rows], color=S.COMP_COLOR["drift"],
                 marker="o", label="QDrift")
     ax.set_xlabel("sparsity $s$")
     ax.set_ylabel("WikiText-2 perplexity")
@@ -171,8 +161,8 @@ PROFILE_STYLE = {"w4a4": ("-", "o"), "w4a16": ("--", "s"), "w2a16": (":", "^")}
 
 
 def alpha_profiles() -> None:
-    """Validation perplexity relative to OBR against alpha at gamma = 0
-    (LLaMA-2-7B, the fixed-weight grid).
+    """Validation perplexity relative to OBR against a constant alpha
+    (LLaMA-2-7B, the constant-alpha grid).
 
     One curve per setting: colour is the sparsity, line style the bit-width.
     The filled marker is each curve's minimum; the star is QDrift's
@@ -185,7 +175,7 @@ def alpha_profiles() -> None:
     for ax, model in zip(axes[0], PROFILE_MODELS):
         for setting in PROFILE_SETTINGS:
             line = sorted(
-                (p for p in load_points(model, setting) if p["gamma"] == 0.0),
+                load_points(model, setting),
                 key=lambda p: p["alpha"],
             )
             obr = next((p for p in line if p["alpha"] == 0.0), None)
@@ -203,10 +193,10 @@ def alpha_profiles() -> None:
             best = min(range(len(line)), key=lambda i: ratios[i])
             ax.plot(alphas[best], ratios[best], color=color, marker=marker,
                     markersize=4.5, linestyle="none")
-            prec = _prec_record(model, setting)
-            mix = T.mean_mix(prec) if prec else None
-            if mix is not None:
-                ax.plot(mix[0], prec["ppl"]["wikitext2_val"] / obr["val"], color=color,
+            auto = _auto_record(model, setting)
+            mean = T.mean_alpha(auto) if auto else None
+            if mean is not None:
+                ax.plot(mean, auto["ppl"]["wikitext2_val"] / obr["val"], color=color,
                         marker="*", markersize=7, markeredgecolor=S.INK_2,
                         markeredgewidth=0.4, linestyle="none", zorder=5)
             handles.setdefault(_pretty(setting), handle)
@@ -215,7 +205,7 @@ def alpha_profiles() -> None:
         ax.set_yticks([0.3, 0.5, 0.7, 1.0, 1.5, 2.0])
         ax.yaxis.set_major_formatter(FormatStrFormatter("%g"))
         ax.yaxis.set_minor_formatter(NullFormatter())
-        ax.set_xlabel(r"asymmetric weight $\alpha$ ($\gamma=0$)")
+        ax.set_xlabel(r"asymmetric weight $\alpha$")
         S.panel_label(ax, MODEL_TITLE[model])
     axes[0][0].set_ylabel("validation PPL / OBR")
     handles[r"QDrift (mean $\alpha$)"] = S.plt.Line2D(
@@ -240,7 +230,7 @@ def _sparsity_tick(pattern: str) -> str:
 
 
 def delta_vs_obr() -> None:
-    """QDrift and the pure target (1, 0) against OBR, every main-table row.
+    """QDrift and the pure target (alpha = 1) against OBR, every main-table row.
 
     One panel per model on a shared log axis of test PPL / OBR; OBR is the line
     at 1.  The filled circle is QDrift, labelled with its
@@ -314,48 +304,6 @@ def delta_vs_obr() -> None:
     fig.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, -0.06),
                ncol=3, frameon=False)
     S.save(fig, "results__mixture_grid__all__delta-vs-obr")
-
-
-# Activation and KV bits act only at evaluation: the calibration pass sees the
-# same compressed prefix at W4A4KV4 and W4A16, so both use the same mixture
-# (the W4A16 rows are therefore not drawn separately).
-DEPTH_SETTINGS = (("w4a4_s50", r"W4 50\%"), ("w4a4_s60", r"W4 60\%"), ("w4a4_s70", r"W4 70\%"),
-                  ("w4a4_4to8p-obs", "W4 pairwise 4:8"), ("w2a16_s50", r"W2 g128 50\%"))
-DEPTH_MODELS = ("llama2-7b", "llama3.1-8b", "llama2-13b")
-_BLOCK = re.compile(r"layers\.(\d+)\.")
-
-
-def gamma_vs_depth() -> None:
-    """Per-block mean of gamma_l, one panel per model and one curve per setting."""
-    fig, axes = S.plt.subplots(1, len(DEPTH_MODELS), figsize=(6.9, 1.9), sharey=True)
-    handles = {}
-    for ax, model in zip(axes, DEPTH_MODELS):
-        for i, (setting, label) in enumerate(DEPTH_SETTINGS):
-            record = _prec_record(model, setting, need_ppl=False)
-            if record is None:
-                continue
-            per_block: dict[int, list[float]] = {}
-            for name, meta in record["layers"].items():
-                match = _BLOCK.search(name)
-                if match and "mix" in meta:
-                    per_block.setdefault(int(match.group(1)), []).append(meta["mix"]["gamma"])
-            if not per_block:
-                continue
-            blocks = sorted(per_block)
-            (handle,) = ax.plot(blocks, [sum(per_block[b]) / len(per_block[b]) for b in blocks],
-                                color=S.SERIES[i % len(S.SERIES)], linewidth=1.1)
-            handles.setdefault(label, handle)
-        S.panel_label(ax, P.MODEL_DISP[model])
-        ax.set_xlabel("decoder block")
-    if not handles:
-        print("gamma-vs-depth: no QDrift records with a mixture profile")
-        S.plt.close(fig)
-        return
-    axes[0].set_ylim(bottom=0)
-    fig.legend(handles.values(), handles.keys(), loc="upper center",
-               bbox_to_anchor=(0.5, -0.06), ncol=len(handles), frameon=False)
-    axes[0].set_ylabel(r"$\gamma_\ell$")
-    S.save(fig, "results__mixture_prec__all__gamma-vs-depth")
 
 
 LOCALIZATION_ORDER = (

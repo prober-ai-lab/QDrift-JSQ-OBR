@@ -59,7 +59,7 @@ def pattern_tag(recipe: CompressionRecipe) -> str:
 
 def calibration_tag(recipe: CompressionRecipe) -> str:
     """``qdrift`` / ``seq`` / ``nocomp``; QDrift's non-default mixture weights
-    are appended as ``-a{alpha}c{gamma}`` (``qdrift-a0c0`` is OBR's objective)."""
+    is appended as ``-a{alpha}`` (``qdrift-a0`` is OBR's objective)."""
     comp = recipe.compensation
     return CALIBRATION_TAGS[comp.method] + comp.mix_tag()
 
@@ -80,6 +80,8 @@ def run_name(recipe: CompressionRecipe) -> str:
     quant += [] if stages == 2 else [f"stage{stages}"]
     size = (recipe.nsamples, recipe.seqlen)
     calib = [] if size == CALIBRATION_SIZE else [f"c{size[0]}x{size[1]}"]
+    if recipe.calib_data == "wt2-alpaca":  # MGAA's mixed set: ``c128x1024wa``
+        calib = [f"c{size[0]}x{size[1]}wa"]
     return "_".join(
         [
             recipe.model,
@@ -138,7 +140,7 @@ def run_metadata(
     """Fields every v2 checkpoint and result JSON carries.
 
     ``layers`` is the checkpoint's per-layer metadata; its mechanism fields
-    (``mechanism``, ``lambda``, ``damping``) and QDrift's ``prec`` mixture weights
+    (``mechanism``, ``lambda``, ``damping``) and QDrift's ``auto`` mixture weights
     (``mix``) are copied per layer.
     """
     keys = ("mechanism", "lambda", "damping", "mix")

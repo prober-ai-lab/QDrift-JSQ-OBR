@@ -41,7 +41,7 @@ QPARAMS = qrange(4, "midtread")
 COMPS = [
     CompensationSpec(method="obr"),
     CompensationSpec(method="drift"),
-    CompensationSpec(method="drift", mix_asym=0.5, mix_clean=0.2),
+    CompensationSpec(method="drift", mix_asym=0.5),
 ]
 
 

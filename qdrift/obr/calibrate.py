@@ -289,11 +289,16 @@ class SequentialCalibration:
     sees every weight compressed so far (activations stay full precision).
     """
 
-    def __init__(self, model: torch.nn.Module, start: CalibrationStart) -> None:
+    def __init__(
+        self, model: torch.nn.Module, start: CalibrationStart, park: bool = False
+    ) -> None:
         self.blocks = list(model.model.layers)
         self.modules = dict(model.named_modules())
         self.device = offload_device(model)
-        if self.device is not None:
+        # ``park`` keeps the hidden states on the host between blocks (``auto``'s
+        # held-out set), so it costs no GPU memory beyond one chunk.
+        self.park = park
+        if self.device is not None or park:
             self.hidden = [hidden.to("cpu") for hidden in start.hidden]
         else:
             self.hidden = list(start.hidden)
@@ -308,12 +313,13 @@ class SequentialCalibration:
         dev = self.device
         if dev is not None:
             layer.to(dev)
+        run = dev if dev is not None or not self.park else next(layer.parameters()).device
         try:
             outputs = []
             for hidden, kwargs in zip(self.hidden, self.kwargs, strict=True):
-                value = layer(hidden.to(dev) if dev is not None else hidden, **kwargs)
+                value = layer(hidden.to(run) if run is not None else hidden, **kwargs)
                 value = value[0] if isinstance(value, (tuple, list)) else value
-                outputs.append(value.to("cpu") if dev is not None else value)
+                outputs.append(value.to("cpu") if run is not None else value)
         finally:
             if dev is not None:
                 layer.to("cpu")
@@ -334,6 +340,7 @@ class SequentialCalibration:
         dev = self.device
         if dev is not None:
             layer.to(dev)
+        run = dev if dev is not None or not self.park else next(layer.parameters()).device
         try:
             # q/k/v share the post-input-norm tensor.  Capture it directly when
             # the block exposes input_layernorm, avoiding one full layer forward.
@@ -341,7 +348,7 @@ class SequentialCalibration:
                 norm = getattr(layer, "input_layernorm", None)
                 if norm is not None:
                     values = [
-                        norm(hidden.to(dev) if dev is not None else hidden)
+                        norm(hidden.to(run) if run is not None else hidden)
                         .detach()
                         .reshape(-1, hidden.shape[-1])
                         .to(device="cpu", dtype=torch.float32)
@@ -360,7 +367,7 @@ class SequentialCalibration:
             handle = module.register_forward_pre_hook(hook)
             try:
                 for hidden, kwargs in zip(self.hidden, self.kwargs, strict=True):
-                    layer(hidden.to(dev) if dev is not None else hidden, **kwargs)
+                    layer(hidden.to(run) if run is not None else hidden, **kwargs)
             finally:
                 handle.remove()
             return torch.cat(values, dim=0) if values else torch.empty(0)
