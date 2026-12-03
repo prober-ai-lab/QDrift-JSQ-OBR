@@ -20,7 +20,8 @@ then generated from those records (see the end of [Main Results](#2-main-results
   `--mix-rule auto` by default, run name `qdrift-auto`. A constant weight is
   `--comp drift --mix-rule grid --mix-asym A`, run name `qdrift-aA`; `A = 0` is OBR, and the default
   `A = 1` (run name `qdrift`) is the pure asymmetric target.
-- **Seeds:** 42 for every table; 0, 1 and 42 where a row asks for seeds. The calibration seed alone
+- **Seeds:** 42 for every table; seeds 0, 1 and 42 only for LLaMA-2-7B at W4A4KV4 50 % (the seed
+  study and the seed rows of the calibration ablation). The calibration seed alone
   moves OBR's zero-shot average by 0.2–1.7 points. Runs on the same calibration set are compared
   seed by seed, then averaged; QDrift (mixed set) against OBR (WikiText-2) compares the two seed
   means, with the standard error of both, since one seed draws different samples from each set.
@@ -73,7 +74,7 @@ with `$SETTING` one of
 | Group | Models | Settings | Methods | Seeds | Runs |
 |---|---|---|---|---|---|
 | Main | LLaMA-2-7B, LLaMA-3.1-8B, LLaMA-2-13B | all seven | OBR (WikiText-2), QDrift (mixed set) | 42 | 42 |
-| Seeds | LLaMA-2-7B | W4A4KV4 50/60/70 %, pairwise 4:8, W4A16 50 %, W2A16 50 % | OBR (WikiText-2), QDrift (mixed set) | 0, 1 | 24 |
+| Seeds | LLaMA-2-7B | W4A4KV4 50 % | OBR (WikiText-2), QDrift (mixed set) | 0, 1 | 4 |
 
 The ablation groups in Section 3 add their own runs.
 
@@ -84,7 +85,7 @@ The ablation groups in Section 3 add their own runs.
 | WikiText-2 perplexity, OBR vs QDrift, 21 rows | main results table | the Main group of Section 1, seed 42 |
 | Zero-shot, six tasks and average, 21 rows | zero-shot tables | add `--zeroshot` to the Main runs (batch 8, `--eval-shard` for LLaMA-2-13B), or later: `python -m benchmark.eval.zeroshot_records records '<run name glob>'` (add `--shard` for LLaMA-2-13B) |
 | FP16 zero-shot reference, one per model | zero-shot tables (`results/fp16/<model>__zeroshot.json`) | `python -m benchmark.eval.zeroshot_records fp16 --model MODEL` (add `--shard` for LLaMA-2-13B) |
-| Seed study, OBR vs QDrift, seeds 0/1/42 | seed table | the Seeds group of Section 1 plus the seed-42 Main runs; compare each seed with OBR's, then average |
+| Seed study, OBR vs QDrift, seeds 0/1/42, LLaMA-2-7B W4A4KV4 50 % | seed table | the Seeds group of Section 1 plus the seed-42 Main run; the two seed means and their standard errors |
 | Compression time | compression-time table | one OBR and one QDrift run, at the same time on two idle GPUs of one server, for each of 7B/8B/13B at W4A4KV4 70 %, with `--results-dir results/v2_timing --no-ppl --drop-checkpoint`; the time is the record's `compress_s` |
 | Deployment formats: memory, prefill and decode latency, throughput | deployment table and figure | `python -m benchmark.inference.formats --checkpoint checkpoints/v2/<run>.safetensors --format F --batch B --prefill 2048 --decode 24` for `F` in `fp16`, `w4a16-s50`, `w4a4-s50`, `w4a4-4to8p` and `B` in 1, 16, one model at a time on an idle GPU; known out of memory on 24 GB: FP16 LLaMA-2-13B, and W4A16 LLaMA-2-13B at batch 16 |
 | Pairwise 4:8 INT4 GEMM vs dense INT4, LLaMA-2-7B shapes | GEMM table | `CUTLASS_INCLUDE=<cutlass>/include python -m benchmark.kernels.checks.w4a4_check --llama2-7b` on an idle GPU: q/o, gate/up and down-proj shapes at prefill R = 2048 and decode R = 32 rows, written to `results/benchmarks/gemm__llama2-7b.json` |
@@ -110,7 +111,7 @@ below.
 
 | Ablation | Paper item | Runs |
 |---|---|---|
-| Calibration set: MGAA vs WikiText-2 | calibration ablation, a method × calibration grid | OBR with `--calib-data wt2-alpaca` (`c128x1024wa`) at the six Seeds settings, seeds 0, 1, 42, and at the 21 Main rows, seed 42; QDrift with `--calib-data wikitext2` (`c128x1024`) at W4A4KV4 50 % and W2A16 50 %, seeds 0, 1, 42. Each method is compared with itself across calibration sets, and the two methods on each set |
+| Calibration set: MGAA vs WikiText-2 | calibration ablation, a method × calibration grid | OBR with `--calib-data wt2-alpaca` (`c128x1024wa`) at the 21 Main rows, seed 42, and at LLaMA-2-7B W4A4KV4 50 %, seeds 0 and 1; QDrift with `--calib-data wikitext2` (`c128x1024`) at the six LLaMA-2-7B settings of the Seeds study's model (W4A4KV4 50/60/70 %, pairwise 4:8, W4A16 50 %, W2A16 50 %), seed 42, and at W4A4KV4 50 %, seeds 0 and 1. Each method is compared with itself across calibration sets, and the two methods on each set |
 | Constant α against `auto` | grid-search table, α-profile figure, ppl-vs-sparsity figure | `--comp drift --mix-rule grid --mix-asym A` for A in {0.1, 0.25, 0.5}, the seven LLaMA-2-7B settings; with OBR (α = 0) and the pure target (α = 1), each curve has five points; the grid point is chosen on validation perplexity |
 | α sweep at W4A4KV4 70 % | α-sweep table | the grid at W4A4KV4 70 %: α ∈ {0, 0.1, 0.25, 0.5, 1} |
 | Pure asymmetric target (α = 1) | first table of the paper, grid figures | `--comp drift --mix-rule grid` (run name `qdrift`): LLaMA-2-7B at all seven settings, LLaMA-3.1-8B and LLaMA-2-13B at W4A4KV4 70 % and W2A16 50 % |
