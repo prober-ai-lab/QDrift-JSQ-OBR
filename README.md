@@ -127,8 +127,8 @@ pip install -r requirements.txt        # torch>=2.6, transformers>=5, lm-eval, .
 
 **Kernels.** The INT4 kernels are optional and only needed for the benchmarks. They compile on
 first use with `torch.utils.cpp_extension`.
-- The W4A4 dense and sparse kernels need the CUTLASS headers. Point `CUTLASS_INCLUDE` at a CUTLASS
-  `include/` directory.
+- The W4A4 dense and sparse kernels need the CUTLASS headers, v3.6.0 or newer (3.5.x asserts on the
+  INT4 value 7). Point `CUTLASS_INCLUDE` at a CUTLASS `include/` directory.
 - W4A16 uses the bundled Marlin and Sparse-Marlin kernels.
 
 ## Quick start
