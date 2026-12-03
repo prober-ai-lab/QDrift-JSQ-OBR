@@ -7,9 +7,10 @@ then generated from those records (see the end of [Main Results](#2-main-results
 
 **Protocol, fixed for every run unless a row says otherwise**
 - **Calibration:** QDrift calibrates on MGAA's mixed set (Li et al., arXiv 2507.03294): WikiText-2
-  train and Alpaca in equal shares, 128 sequences of 1024 tokens. This is the default
-  (`--calib-data wt2-alpaca`); run names carry `c128x1024wa`. The OBR baseline keeps the original
-  OBR protocol, WikiText-2 alone (`--calib-data wikitext2`, run names `c128x1024`). OBR on the mixed
+  train and Alpaca, 128 sequences of 512 tokens from each, as in MGAA (`--calib-data wt2-alpaca
+  --nsamples 256 --seqlen 512`, the default set; run names carry `c256x512wa`). The OBR baseline
+  keeps its protocol, WikiText-2 alone, 128 sequences of 1024 tokens (`--calib-data wikitext2
+  --nsamples 128 --seqlen 1024`, run names `c128x1024`). OBR on the mixed
   set and QDrift on WikiText-2 are the calibration ablation, which separates the calibration's
   effect from the objective's.
 - **Pipeline:** SparseGPT mask, OBR's two-stage compensation, GPTQ on the late half, damping 0.01.
@@ -45,11 +46,12 @@ Every compression command is
 
 ```bash
 python -m main run --model MODEL $SETTING \
-  --nsamples 128 --seqlen 1024 --batch-size 16 --seed SEED --damping 0.01 \
+  $CALIB --batch-size 16 --seed SEED --damping 0.01 \
   --comp {obr|drift} --devices cuda:0 [--offload] [--zeroshot]
 ```
 
-with `$SETTING` one of
+with `$CALIB` = `--calib-data wt2-alpaca --nsamples 256 --seqlen 512` (mixed set) or
+`--calib-data wikitext2 --nsamples 128 --seqlen 1024` (WikiText-2), and `$SETTING` one of
 
 | Setting | `$SETTING` |
 |---|---|
@@ -99,7 +101,7 @@ python visualize/plots/paper_figures.py    # figs/png, figs/pdf
 ```
 
 The main tables read OBR by its WikiText-2 names (`c128x1024`) and QDrift by its mixed-set names
-(`c128x1024wa`); the other two cells of the calibration ablation (OBR on the mixed set, QDrift on
+(`c256x512wa`); the other two cells of the calibration ablation (OBR on the mixed set, QDrift on
 WikiText-2) appear only in its table. A result
 that is not measured yet prints as `--`. The one remaining typed-in number is `SPARSE_ONLY_PPL` in
 `visualize/plots/regime_tradeoff.py`, the sparse-only perplexity of the regime figure.
@@ -111,7 +113,7 @@ below.
 
 | Ablation | Paper item | Runs |
 |---|---|---|
-| Calibration set: MGAA vs WikiText-2 | calibration ablation, a method × calibration grid | OBR with `--calib-data wt2-alpaca` (`c128x1024wa`) at the 21 Main rows, seed 42, and at LLaMA-2-7B W4A4KV4 50 %, seeds 0 and 1; QDrift with `--calib-data wikitext2` (`c128x1024`) at the six LLaMA-2-7B settings of the Seeds study's model (W4A4KV4 50/60/70 %, pairwise 4:8, W4A16 50 %, W2A16 50 %), seed 42, and at W4A4KV4 50 %, seeds 0 and 1. Each method is compared with itself across calibration sets, and the two methods on each set |
+| Calibration set: MGAA vs WikiText-2 | calibration ablation, a method × calibration grid | OBR on the mixed set (`c256x512wa`) at the 21 Main rows, seed 42, and at LLaMA-2-7B W4A4KV4 50 %, seeds 0 and 1; QDrift with the WikiText-2 `$CALIB` (`c128x1024`) at the six LLaMA-2-7B settings of the Seeds study's model (W4A4KV4 50/60/70 %, pairwise 4:8, W4A16 50 %, W2A16 50 %), seed 42, and at W4A4KV4 50 %, seeds 0 and 1. Each method is compared with itself across calibration sets, and the two methods on each set |
 | Constant α against `auto` | grid-search table, α-profile figure, ppl-vs-sparsity figure | `--comp drift --mix-rule grid --mix-asym A` for A in {0.1, 0.25, 0.5}, the seven LLaMA-2-7B settings; with OBR (α = 0) and the pure target (α = 1), each curve has five points; the grid point is chosen on validation perplexity |
 | α sweep at W4A4KV4 70 % | α-sweep table | the grid at W4A4KV4 70 %: α ∈ {0, 0.1, 0.25, 0.5, 1} |
 | Pure asymmetric target (α = 1) | first table of the paper, grid figures | `--comp drift --mix-rule grid` (run name `qdrift`): LLaMA-2-7B at all seven settings, LLaMA-3.1-8B and LLaMA-2-13B at W4A4KV4 70 % and W2A16 50 % |

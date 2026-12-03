@@ -54,8 +54,8 @@ text, clipped to $[0,1]$. A global constant $\alpha$ remains available (`--mix-r
 is OBR).
 
 Calibration uses MGAA's mixed set (Li et al., [arXiv 2507.03294](https://arxiv.org/abs/2507.03294)):
-WikiText-2 train and Alpaca in equal shares, 128 sequences of 1024 tokens in total
-(`--calib-data wt2-alpaca`, the default; run names carry `c128x1024wa`). WikiText-2 alone
+WikiText-2 train and Alpaca, 128 sequences of 512 tokens from each (`--calib-data wt2-alpaca
+--nsamples 256 --seqlen 512`; run names carry `c256x512wa`). WikiText-2 alone
 (`--calib-data wikitext2`) is the calibration ablation.
 
 A second, independent contribution is an **exact block-sequential selection of pairwise 4:8
