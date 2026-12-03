@@ -6,9 +6,12 @@ evaluates it, and writes `results/v2/<run name>.json`. The paper's tables, numbe
 then generated from those records (see the end of [Main Results](#2-main-results)).
 
 **Protocol, fixed for every run unless a row says otherwise**
-- **Calibration:** MGAA's mixed set (Li et al., arXiv 2507.03294): WikiText-2 train and Alpaca in
-  equal shares, 128 sequences of 1024 tokens. This is the default (`--calib-data wt2-alpaca`). Run
-  names carry `c128x1024wa`. WikiText-2 alone is only the calibration ablation.
+- **Calibration:** QDrift calibrates on MGAA's mixed set (Li et al., arXiv 2507.03294): WikiText-2
+  train and Alpaca in equal shares, 128 sequences of 1024 tokens. This is the default
+  (`--calib-data wt2-alpaca`); run names carry `c128x1024wa`. The OBR baseline keeps the original
+  OBR protocol, WikiText-2 alone (`--calib-data wikitext2`, run names `c128x1024`). OBR on the mixed
+  set and QDrift on WikiText-2 are the calibration ablation, which separates the calibration's
+  effect from the objective's.
 - **Pipeline:** SparseGPT mask, OBR's two-stage compensation, GPTQ on the late half, damping 0.01.
 - **Evaluation:** WikiText-2 test perplexity (reported) and validation perplexity (for selection), at
   sequence length 2048. Zero-shot is the six-task average of PIQA, HellaSwag, ARC-e, ARC-c,
@@ -17,9 +20,10 @@ then generated from those records (see the end of [Main Results](#2-main-results
   `--mix-rule auto` by default, run name `qdrift-auto`. A constant weight is
   `--comp drift --mix-rule grid --mix-asym A`, run name `qdrift-aA`; `A = 0` is OBR, and the default
   `A = 1` (run name `qdrift`) is the pure asymmetric target.
-- **Seeds:** 42 for every table; 0, 1 and 42 where a row asks for seeds. Rules are compared
-  seed by seed with OBR, then averaged; the calibration seed alone moves OBR's zero-shot average by
-  0.4–1.7 points.
+- **Seeds:** 42 for every table; 0, 1 and 42 where a row asks for seeds. The calibration seed alone
+  moves OBR's zero-shot average by 0.2–1.7 points. Runs on the same calibration set are compared
+  seed by seed, then averaged; QDrift (mixed set) against OBR (WikiText-2) compares the two seed
+  means, with the standard error of both, since one seed draws different samples from each set.
 
 ## 1. Checkpoints
 
@@ -68,8 +72,8 @@ with `$SETTING` one of
 
 | Group | Models | Settings | Methods | Seeds | Runs |
 |---|---|---|---|---|---|
-| Main | LLaMA-2-7B, LLaMA-3.1-8B, LLaMA-2-13B | all seven | OBR, QDrift | 42 | 42 |
-| Seeds | LLaMA-2-7B | W4A4KV4 50/60/70 %, pairwise 4:8, W4A16 50 %, W2A16 50 % | OBR, QDrift | 0, 1 | 24 |
+| Main | LLaMA-2-7B, LLaMA-3.1-8B, LLaMA-2-13B | all seven | OBR (WikiText-2), QDrift (mixed set) | 42 | 42 |
+| Seeds | LLaMA-2-7B | W4A4KV4 50/60/70 %, pairwise 4:8, W4A16 50 %, W2A16 50 % | OBR (WikiText-2), QDrift (mixed set) | 0, 1 | 24 |
 
 The ablation groups in Section 3 add their own runs.
 
@@ -93,8 +97,9 @@ python visualize/tables/paper_numbers.py   # tables/tex/numbers.tex, the \qd{} m
 python visualize/plots/paper_figures.py    # figs/png, figs/pdf
 ```
 
-The table code reads the paper's runs by their MGAA names (`c128x1024wa`) and keeps WikiText-2
-runs (`c128x1024`) apart, so the calibration ablation never mixes into the main tables. A result
+The main tables read OBR by its WikiText-2 names (`c128x1024`) and QDrift by its mixed-set names
+(`c128x1024wa`); the other two cells of the calibration ablation (OBR on the mixed set, QDrift on
+WikiText-2) appear only in its table. A result
 that is not measured yet prints as `--`. The one remaining typed-in number is `SPARSE_ONLY_PPL` in
 `visualize/plots/regime_tradeoff.py`, the sparse-only perplexity of the regime figure.
 
@@ -105,7 +110,7 @@ below.
 
 | Ablation | Paper item | Runs |
 |---|---|---|
-| Calibration set: MGAA vs WikiText-2 | calibration ablation | OBR and QDrift with `--calib-data wikitext2` (run names `c128x1024`) at W4A4KV4 50 % and W2A16 50 %, seeds 0, 1, 42; compared with the same runs on the mixed set |
+| Calibration set: MGAA vs WikiText-2 | calibration ablation, a method × calibration grid | OBR with `--calib-data wt2-alpaca` (`c128x1024wa`) at the six Seeds settings, seeds 0, 1, 42, and at the 21 Main rows, seed 42; QDrift with `--calib-data wikitext2` (`c128x1024`) at W4A4KV4 50 % and W2A16 50 %, seeds 0, 1, 42. Each method is compared with itself across calibration sets, and the two methods on each set |
 | Constant α against `auto` | grid-search table, α-profile figure, ppl-vs-sparsity figure | `--comp drift --mix-rule grid --mix-asym A` for A in {0.1, 0.25, 0.5}, the seven LLaMA-2-7B settings; with OBR (α = 0) and the pure target (α = 1), each curve has five points; the grid point is chosen on validation perplexity |
 | α sweep at W4A4KV4 70 % | α-sweep table | the grid at W4A4KV4 70 %: α ∈ {0, 0.1, 0.25, 0.5, 1} |
 | Pure asymmetric target (α = 1) | first table of the paper, grid figures | `--comp drift --mix-rule grid` (run name `qdrift`): LLaMA-2-7B at all seven settings, LLaMA-3.1-8B and LLaMA-2-13B at W4A4KV4 70 % and W2A16 50 % |
