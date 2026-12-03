@@ -79,7 +79,7 @@ The ablation groups in Section 3 add their own runs.
 | Zero-shot, six tasks and average, 21 rows | zero-shot tables | add `--zeroshot` to the Main runs (batch 8, `--eval-shard` for LLaMA-2-13B), or later: `python -m benchmark.eval.zeroshot_records records '<run name glob>'` (add `--shard` for LLaMA-2-13B) |
 | FP16 zero-shot reference, one per model | zero-shot tables (`results/fp16/<model>__zeroshot.json`) | `python -m benchmark.eval.zeroshot_records fp16 --model MODEL` (add `--shard` for LLaMA-2-13B) |
 | Seed study, OBR vs QDrift, seeds 0/1/42 | seed table | the Seeds group of Section 1 plus the seed-42 Main runs; compare each seed with OBR's, then average |
-| Compression time | compression-time table | one OBR and one QDrift run, at the same time on two idle GPUs of one server, for each of 7B/8B/13B × {W4A4KV4 70 %, pairwise 4:8, W2A16 50 %}, with `--results-dir results/v2_timing --no-ppl --drop-checkpoint`; the time is the record's `compress_s` |
+| Compression time | compression-time table | one OBR and one QDrift run, at the same time on two idle GPUs of one server, for each of 7B/8B/13B at W4A4KV4 70 %, with `--results-dir results/v2_timing --no-ppl --drop-checkpoint`; the time is the record's `compress_s` |
 | Deployment formats: memory, prefill and decode latency, throughput | deployment table and figure | `python -m benchmark.inference.formats --checkpoint checkpoints/v2/<run>.safetensors --format F --batch B --prefill 2048 --decode 24` for `F` in `fp16`, `w4a16-s50`, `w4a4-s50`, `w4a4-4to8p` and `B` in 1, 16, one model at a time on an idle GPU; known out of memory on 24 GB: FP16 LLaMA-2-13B, and W4A16 LLaMA-2-13B at batch 16 |
 | Pairwise 4:8 INT4 GEMM vs dense INT4, LLaMA-2-7B shapes | GEMM table | `CUTLASS_INCLUDE=<cutlass>/include python -m benchmark.kernels.checks.w4a4_check --llama2-7b` on an idle GPU: q/o, gate/up and down-proj shapes at prefill R = 2048 and decode R = 32 rows, written to `results/benchmarks/gemm__llama2-7b.json` |
 
@@ -103,14 +103,14 @@ below.
 
 | Ablation | Paper item | Runs |
 |---|---|---|
-| Calibration set: MGAA vs WikiText-2 | calibration ablation | OBR and QDrift with `--calib-data wikitext2` (run names `c128x1024`), the six Seeds settings, seeds 0, 1, 42; compare with the same runs on the mixed set |
-| Constant α against `auto` | grid-search table, α-profile figure, ppl-vs-sparsity figure | `--comp drift --mix-rule grid --mix-asym A` for A in {0.1, 0.2, 0.25, 0.3, 0.4, 0.5, 0.75}, the seven LLaMA-2-7B settings; the grid point is chosen on validation perplexity |
-| α sweep at W4A4KV4 70 % | α-sweep table | the same grid runs at W4A4KV4 70 % |
-| Pure asymmetric target (α = 1) | first table of the paper | `--comp drift --mix-rule grid` (run name `qdrift`), for 7B/8B/13B × {W4A4KV4 50/60/70 %, W4A16 70 %, W2A16 50 %} |
-| Localization of the pure target | localization table and figure | W4A4KV4 70 %, `--comp drift --mix-rule grid` with `--mix-blocks 0-3`, `0-7`, `0-11`, `0-15`, `8-31`, or `--mix-modules attn`, `mlp_in`, `mlp_out` (OBR elsewhere) |
-| Mask selection for pairwise 4:8 | mask-selection table | OBR with the score mask (pairwise 4:8 without `--mask-select obs`, run pattern `4to8p`), and OBR and QDrift with `--mask-select obs` (`4to8p-obs`) |
-| Mask sources | mask-sources table | OBR and QDrift with `--criterion magnitude` or `--criterion wanda` and `--results-dir results/v2_tables`, at W4A4KV4 50 %, 70 % and W2A16 50 % |
-| Quantization backends | quantization-backend tables | OBR, α = 1 and QDrift at W4A4KV4 50 % and 70 % with `--comp-stages 1 --quant rtn` (`rtn_stage1`) or `--comp-stages 1` (`stage1`), and `--results-dir results/v2_tables`; the two-stage rows are the Main runs |
+| Calibration set: MGAA vs WikiText-2 | calibration ablation | OBR and QDrift with `--calib-data wikitext2` (run names `c128x1024`) at W4A4KV4 50 % and W2A16 50 %, seeds 0, 1, 42; compared with the same runs on the mixed set |
+| Constant α against `auto` | grid-search table, α-profile figure, ppl-vs-sparsity figure | `--comp drift --mix-rule grid --mix-asym A` for A in {0.1, 0.25, 0.5}, the seven LLaMA-2-7B settings; with OBR (α = 0) and the pure target (α = 1), each curve has five points; the grid point is chosen on validation perplexity |
+| α sweep at W4A4KV4 70 % | α-sweep table | the grid at W4A4KV4 70 %: α ∈ {0, 0.1, 0.25, 0.5, 1} |
+| Pure asymmetric target (α = 1) | first table of the paper, grid figures | `--comp drift --mix-rule grid` (run name `qdrift`): LLaMA-2-7B at all seven settings, LLaMA-3.1-8B and LLaMA-2-13B at W4A4KV4 70 % and W2A16 50 % |
+| Localization of the pure target | localization table and figure | W4A4KV4 70 %, `--comp drift --mix-rule grid` with `--mix-blocks 0-7`, `0-15`, `8-31`, or `--mix-modules attn` (OBR elsewhere); OBR and α = 1 everywhere are the end points |
+| Mask selection for pairwise 4:8 | mask-selection table | OBR with the score mask (pairwise 4:8 without `--mask-select obs`, run pattern `4to8p`), and OBR and QDrift with `--mask-select obs` (`4to8p-obs`, the Main runs) |
+| Mask sources | mask-sources table | OBR and QDrift at W4A4KV4 70 % with `--criterion magnitude` or `--criterion wanda`, `--results-dir results/v2_tables`; the SparseGPT row is the Main run |
+| Quantization backends | quantization-backend table | OBR and QDrift at W4A4KV4 70 % with `--comp-stages 1 --quant rtn` (`rtn_stage1`) or `--comp-stages 1` (`stage1`), `--results-dir results/v2_tables`; the two-stage row is the Main run |
 
 ## 4. Minitests
 
@@ -120,6 +120,6 @@ The minitests measure how drift behaves inside the model. They write to `results
 
 | Minitest | Paper item | Command |
 |---|---|---|
-| Drift accumulation: input drift, inherited and injected error, and the share a linear update can cancel, on calibration and held-out tokens, for no compensation, OBR and QDrift | drift figures | `python minitests/drift_accumulation.py --comps none,obr,drift` (LLaMA-2-7B, W2A16 g128, 50 % sparsity); options in the script's docstring |
-| Feasible drift correction: how much of the dense correction the mask's support keeps, and its optimal step on calibration and held-out tokens | feasible-correction appendix | `python minitests/feasible_correction.py --sparsity 0.7` and `python minitests/feasible_correction.py --structure 4:8` |
+| Drift accumulation: input drift, inherited and injected error, and the share a linear update can cancel, on calibration and held-out tokens, for no compensation, OBR and the pure asymmetric target (QDrift at α = 1, the minitest's default; its `--alpha` is OBR's early/late column split, not the drift weight) | drift figures | `python minitests/drift_accumulation.py --comps none,obr,drift` (LLaMA-2-7B, W2A16 g128, 50 % sparsity); options in the script's docstring |
+| Feasible drift correction: how much of the dense correction the mask's support keeps, and its optimal step on calibration and held-out tokens | feasible-correction appendix | `python minitests/feasible_correction.py --sparsity S` for S in 0.5, 0.6, 0.7, and `python minitests/feasible_correction.py --structure 4:8` |
 | Unit tests | none (a correctness gate before any campaign) | `python -m pytest -q tests --ignore=tests/test_obr_identity.py` (the OBR-identity hashes depend on the machine) |
