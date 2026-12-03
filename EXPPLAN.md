@@ -1,0 +1,125 @@
+# Experiment plan
+
+This file lists every result the paper needs and the command that produces it. Run everything from
+the repository root on branch `feat/auto-mgaa`. Each `python -m main run` compresses one model,
+evaluates it, and writes `results/v2/<run name>.json`. The paper's tables, numbers and figures are
+then generated from those records (see the end of [Main Results](#2-main-results)).
+
+**Protocol, fixed for every run unless a row says otherwise**
+- **Calibration:** MGAA's mixed set (Li et al., arXiv 2507.03294): WikiText-2 train and Alpaca in
+  equal shares, 128 sequences of 1024 tokens. This is the default (`--calib-data wt2-alpaca`). Run
+  names carry `c128x1024wa`. WikiText-2 alone is only the calibration ablation.
+- **Pipeline:** SparseGPT mask, OBR's two-stage compensation, GPTQ on the late half, damping 0.01.
+- **Evaluation:** WikiText-2 test perplexity (reported) and validation perplexity (for selection), at
+  sequence length 2048. Zero-shot is the six-task average of PIQA, HellaSwag, ARC-e, ARC-c,
+  WinoGrande and LAMBADA (lm-eval, batch 8).
+- **Methods:** OBR is `--comp obr`, run name `seq`. QDrift is `--comp drift`, which uses
+  `--mix-rule auto` by default, run name `qdrift-auto`. A constant weight is
+  `--comp drift --mix-rule grid --mix-asym A`, run name `qdrift-aA`; `A = 0` is OBR, and the default
+  `A = 1` (run name `qdrift`) is the pure asymmetric target.
+- **Seeds:** 42 for every table; 0, 1 and 42 where a row asks for seeds. Rules are compared
+  seed by seed with OBR, then averaged; the calibration seed alone moves OBR's zero-shot average by
+  0.4–1.7 points.
+
+## 1. Checkpoints
+
+### Assets
+
+| Asset | Where | Check |
+|---|---|---|
+| LLaMA-2-7B, LLaMA-3.1-8B, LLaMA-2-13B | `modelzoo/<model>` (see `modelzoo/manifest.yaml`) | loads with `transformers` |
+| Alpaca, all 52002 rows of `tatsu-lab/alpaca`, the `text` field, one `{"text": ...}` per line | `data/calib/alpaca-train.jsonl` | sha256 `015b64348be9000e0352c528de14678f902e4a41601fddfc343dfd849a3b8d5c` |
+| C4 slice, the first 2000 documents of `allenai/c4` `en` train (`auto`'s held-out text) | `data/calib/c4-en-slice.jsonl` | sha256 `8b50021ff6ab9b011514b19f03fc580db525c32c47e953db677d7fb9f0b89393` |
+| WikiText-2, lm-eval task data | Hugging Face cache | `HF_DATASETS_OFFLINE=1` works |
+
+The loaders refuse an Alpaca or C4 file whose sha256 differs.
+
+### Settings
+
+Every compression command is
+
+```bash
+python -m main run --model MODEL $SETTING \
+  --nsamples 128 --seqlen 1024 --batch-size 16 --seed SEED --damping 0.01 \
+  --comp {obr|drift} --devices cuda:0 [--offload] [--zeroshot]
+```
+
+with `$SETTING` one of
+
+| Setting | `$SETTING` |
+|---|---|
+| W4A4KV4 50 % | `--w-bits 4 --w-gran channel --grid midtread --a-grid midtread --kv-grid midtread --range clip --quant gptq --a-bits 4 --a-gran token --kv-bits 4 --kv-gran token --sparsity 0.5 --structure unstructured --criterion sparsegpt --pairwise-fraction 0.4` |
+| W4A4KV4 60 %, 70 % | the same with `--sparsity 0.6` or `0.7` |
+| W4A4KV4 pairwise 4:8 | the same with `--sparsity 0.5 --structure 4:8 --pairwise-fraction 1 --mask-select obs` |
+| W4A16 50 %, 70 % | the W4A4KV4 flags with `--a-bits 16 --kv-bits 16`, `--sparsity 0.5` or `0.7` |
+| W2A16 g128 50 % | `--w-bits 2 --w-gran group --w-group-size 128 --grid midrise --a-grid midrise --kv-grid midrise --range clip --quant gptq --a-bits 16 --a-gran token --kv-bits 16 --kv-gran token --sparsity 0.5 --structure unstructured --criterion sparsegpt --pairwise-fraction 0.4` |
+
+- **Large models:** LLaMA-3.1-8B and LLaMA-2-13B need `--offload` on a 24 GB GPU (bit-identical).
+  For LLaMA-2-13B, add `--eval-shard` to evaluate on several GPUs.
+- **`auto`:** runs on one device.
+- **Keeping checkpoints:** the deployment benchmark reads the checkpoints in `checkpoints/v2/`, so
+  do not pass `--drop-checkpoint` to the runs it needs.
+- **W4A4KV4 vs W4A16:** at the same sparsity they compress to identical weights; activation and KV
+  quantization act only at evaluation. Both are still run, as a consistency check.
+
+### Checkpoints to produce
+
+| Group | Models | Settings | Methods | Seeds | Runs |
+|---|---|---|---|---|---|
+| Main | LLaMA-2-7B, LLaMA-3.1-8B, LLaMA-2-13B | all seven | OBR, QDrift | 42 | 42 |
+| Seeds | LLaMA-2-7B | W4A4KV4 50/60/70 %, pairwise 4:8, W4A16 50 %, W2A16 50 % | OBR, QDrift | 0, 1 | 24 |
+
+The ablation groups in Section 3 add their own runs.
+
+## 2. Main Results
+
+| Result | Paper item | Runs and command |
+|---|---|---|
+| WikiText-2 perplexity, OBR vs QDrift, 21 rows | main results table | the Main group of Section 1, seed 42 |
+| Zero-shot, six tasks and average, 21 rows | zero-shot tables | add `--zeroshot` to the Main runs (batch 8, `--eval-shard` for LLaMA-2-13B), or later: `python -m benchmark.eval.zeroshot_records records '<run name glob>'` (add `--shard` for LLaMA-2-13B) |
+| FP16 zero-shot reference, one per model | zero-shot tables (`results/fp16/<model>__zeroshot.json`) | `python -m benchmark.eval.zeroshot_records fp16 --model MODEL` (add `--shard` for LLaMA-2-13B) |
+| Seed study, OBR vs QDrift, seeds 0/1/42 | seed table | the Seeds group of Section 1 plus the seed-42 Main runs; compare each seed with OBR's, then average |
+| Compression time | compression-time table | one OBR and one QDrift run, at the same time on two idle GPUs of one server, for each of 7B/8B/13B × {W4A4KV4 70 %, pairwise 4:8, W2A16 50 %}, with `--results-dir results/v2_timing --no-ppl --drop-checkpoint`; the time is the record's `compress_s` |
+| Deployment formats: memory, prefill and decode latency, throughput | deployment table and figure | `python -m benchmark.inference.formats --checkpoint checkpoints/v2/<run>.safetensors --format F --batch B --prefill 2048 --decode 24` for `F` in `fp16`, `w4a16-s50`, `w4a4-s50`, `w4a4-4to8p` and `B` in 1, 16, one model at a time on an idle GPU; known out of memory on 24 GB: FP16 LLaMA-2-13B, and W4A16 LLaMA-2-13B at batch 16 |
+| Pairwise 4:8 INT4 GEMM vs dense INT4, LLaMA-2-7B shapes | GEMM table | `CUTLASS_INCLUDE=<cutlass>/include python -m benchmark.kernels.checks.w4a4_check --llama2-7b` on an idle GPU: q/o, gate/up and down-proj shapes at prefill R = 2048 and decode R = 32 rows, written to `results/benchmarks/gemm__llama2-7b.json` |
+
+**Generate the paper artefacts** from the records:
+
+```bash
+python visualize/tables/paper_tables.py    # tables/tex, tables/pdf, tables/png
+python visualize/tables/paper_numbers.py   # tables/tex/numbers.tex, the \qd{} macros of the text
+python visualize/plots/paper_figures.py    # figs/png, figs/pdf
+```
+
+The table code reads the paper's runs by their MGAA names (`c128x1024wa`) and keeps WikiText-2
+runs (`c128x1024`) apart, so the calibration ablation never mixes into the main tables. A result
+that is not measured yet prints as `--`. The one remaining typed-in number is `SPARSE_ONLY_PPL` in
+`visualize/plots/regime_tradeoff.py`, the sparse-only perplexity of the regime figure.
+
+## 3. Ablation
+
+All ablations use LLaMA-2-7B, seed 42 unless stated, and the Section 1 command with the changes
+below.
+
+| Ablation | Paper item | Runs |
+|---|---|---|
+| Calibration set: MGAA vs WikiText-2 | calibration ablation | OBR and QDrift with `--calib-data wikitext2` (run names `c128x1024`), the six Seeds settings, seeds 0, 1, 42; compare with the same runs on the mixed set |
+| Constant α against `auto` | grid-search table, α-profile figure, ppl-vs-sparsity figure | `--comp drift --mix-rule grid --mix-asym A` for A in {0.1, 0.2, 0.25, 0.3, 0.4, 0.5, 0.75}, the seven LLaMA-2-7B settings; the grid point is chosen on validation perplexity |
+| α sweep at W4A4KV4 70 % | α-sweep table | the same grid runs at W4A4KV4 70 % |
+| Pure asymmetric target (α = 1) | first table of the paper | `--comp drift --mix-rule grid` (run name `qdrift`), for 7B/8B/13B × {W4A4KV4 50/60/70 %, W4A16 70 %, W2A16 50 %} |
+| Localization of the pure target | localization table and figure | W4A4KV4 70 %, `--comp drift --mix-rule grid` with `--mix-blocks 0-3`, `0-7`, `0-11`, `0-15`, `8-31`, or `--mix-modules attn`, `mlp_in`, `mlp_out` (OBR elsewhere) |
+| Mask selection for pairwise 4:8 | mask-selection table | OBR with the score mask (pairwise 4:8 without `--mask-select obs`, run pattern `4to8p`), and OBR and QDrift with `--mask-select obs` (`4to8p-obs`) |
+| Mask sources | mask-sources table | OBR and QDrift with `--criterion magnitude` or `--criterion wanda` and `--results-dir results/v2_tables`, at W4A4KV4 50 %, 70 % and W2A16 50 % |
+| Quantization backends | quantization-backend tables | OBR, α = 1 and QDrift at W4A4KV4 50 % and 70 % with `--comp-stages 1 --quant rtn` (`rtn_stage1`) or `--comp-stages 1` (`stage1`), and `--results-dir results/v2_tables`; the two-stage rows are the Main runs |
+
+## 4. Minitests
+
+The minitests measure how drift behaves inside the model. They write to `results/minitests/`, and
+`visualize/plots/paper_figures.py` draws the figures from those records. They calibrate on WikiText-2
+(`make_calibration_chunks`' default), unlike the main runs.
+
+| Minitest | Paper item | Command |
+|---|---|---|
+| Drift accumulation: input drift, inherited and injected error, and the share a linear update can cancel, on calibration and held-out tokens, for no compensation, OBR and QDrift | drift figures | `python minitests/drift_accumulation.py --comps none,obr,drift` (LLaMA-2-7B, W2A16 g128, 50 % sparsity); options in the script's docstring |
+| Feasible drift correction: how much of the dense correction the mask's support keeps, and its optimal step on calibration and held-out tokens | feasible-correction appendix | `python minitests/feasible_correction.py --sparsity 0.7` and `python minitests/feasible_correction.py --structure 4:8` |
+| Unit tests | none (a correctness gate before any campaign) | `python -m pytest -q tests --ignore=tests/test_obr_identity.py` (the OBR-identity hashes depend on the machine) |
