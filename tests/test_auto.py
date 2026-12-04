@@ -116,3 +116,34 @@ def test_names() -> None:
     assert run_name(recipe).endswith("_qdrift-auto_seed42")
     assert CompensationSpec.from_dict(comp.to_dict()) == comp
     assert comp.to_dict()["mix_alpha"] == "newton-kl-v32c4+32wt2"
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_offload_is_bit_identical() -> None:
+    """``--offload`` (blocks on the host, moved one at a time) gives the same
+    reference, KL and step as the model on the device.  As in the pipeline, the
+    model is placed before the held-out stream is built."""
+    results = []
+    for park in (False, True):
+        model = _Model().to("cuda")
+        if park:
+            model.model.layers.to("cpu")
+            model._qdrift_offload_device = "cuda"
+        g = torch.Generator().manual_seed(1)
+        hidden = [torch.randn(2, 5, WIDTH, generator=g) for _ in range(2)]
+        heldout = SequentialCalibration(model, CalibrationStart(hidden=hidden, kwargs=[{}] * 2, inputs={}), park=True)
+        reference = P._suffix_kl(model, heldout, None, "cuda")
+        with torch.no_grad():
+            model.model.layers[0].mlp.down_proj.weight.data += 0.2 * torch.randn(WIDTH, WIDTH, generator=g).to(
+                model.model.layers[0].mlp.down_proj.weight.device
+            )
+        x = torch.randn(64, WIDTH, generator=g)
+        z = x + 0.3 * torch.randn(64, WIDTH, generator=g)
+        name = "model.layers.1.mlp.down_proj"
+        layers = {name: model.model.layers[1].mlp.down_proj}
+        kl = P._suffix_kl(model, heldout, reference, "cuda")
+        alpha, info = P._newton_alpha(model, layers, [name], x, z, heldout, reference, 0.01, "cuda", 1)
+        assert next(model.model.layers.parameters()).device.type == ("cpu" if park else "cuda")
+        results.append((torch.stack(reference), kl, alpha, info))
+    (ref0, kl0, a0, i0), (ref1, kl1, a1, i1) = results
+    assert torch.equal(ref0, ref1) and kl0 == kl1 and a0 == a1 and i0 == i1

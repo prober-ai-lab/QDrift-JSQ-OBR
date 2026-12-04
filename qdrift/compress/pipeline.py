@@ -40,7 +40,7 @@ from qdrift.data.dataloader import (
 )
 from qdrift.mechanisms import LayerStats, OBRMechanism
 from qdrift.data.tokenizer import load_tokenizer
-from qdrift.models.backbone import load_backbone, quantizable_linear_layers
+from qdrift.models.backbone import load_backbone, offload_device, quantizable_linear_layers
 from qdrift.models.rotation import (
     fuse_layer_norms,
     install_online_hadamards,
@@ -117,6 +117,33 @@ AUTO_HELDOUT = 32
 
 
 @torch.no_grad()
+def _through(
+    model: torch.nn.Module,
+    blocks: list[torch.nn.Module],
+    hidden: list[torch.Tensor],
+    kwargs: list[dict],
+    device: str,
+) -> list[torch.Tensor]:
+    """Each held-out hidden state through ``blocks`` in order.  Block by block, so
+    an offloaded model (``--offload``) moves each block to ``device`` once for all
+    states and back to the host after; every state still sees the same operations
+    as one at a time, so the result does not depend on the offload."""
+    park = offload_device(model) is not None
+    states = [state.to(device) for state in hidden]
+    for layer in blocks:
+        if park:
+            layer.to(device)
+        try:
+            for index, (state, extra) in enumerate(zip(states, kwargs, strict=True)):
+                value = layer(state, **extra)
+                states[index] = value[0] if isinstance(value, (tuple, list)) else value
+        finally:
+            if park:
+                layer.to("cpu")
+    return states
+
+
+@torch.no_grad()
 def _suffix_kl(
     model: torch.nn.Module,
     stream: SequentialCalibration,
@@ -131,11 +158,7 @@ def _suffix_kl(
     norm, head = model.model.norm, model.lm_head
     out: list[torch.Tensor] = []
     total, count, sequence = 0.0, 0, 0
-    for hidden, kwargs in zip(stream.hidden, stream.kwargs, strict=True):
-        state = hidden.to(device)
-        for layer in blocks:
-            value = layer(state, **kwargs)
-            state = value[0] if isinstance(value, (tuple, list)) else value
+    for state in _through(model, blocks, stream.hidden, stream.kwargs, device):
         for row in range(state.shape[0]):
             logp = torch.log_softmax(head(norm(state[row : row + 1])).float(), dim=-1)[0]
             if reference is None:
@@ -194,21 +217,15 @@ def _newton_alpha(
 
     blocks = list(model.model.layers)[heldout.index :]
     norm, head = model.model.norm, model.lm_head
-
-    def logits(state: torch.Tensor, kwargs: dict) -> torch.Tensor:
-        for layer in blocks:
-            value = layer(state, **kwargs)
-            state = value[0] if isinstance(value, (tuple, list)) else value
-        return state
+    set_weights(dense)
+    bases = _through(model, blocks, heldout.hidden, heldout.kwargs, device)
+    set_weights(shifted)
+    moves = _through(model, blocks, heldout.hidden, heldout.kwargs, device)
+    set_weights(dense)
 
     grad = curv = kl0 = 0.0
     count, sequence = 0, 0
-    for hidden, kwargs in zip(heldout.hidden, heldout.kwargs, strict=True):
-        state = hidden.to(device)
-        set_weights(dense)
-        base = logits(state, kwargs)
-        set_weights(shifted)
-        moved = logits(state, kwargs)
+    for base, moved in zip(bases, moves, strict=True):
         for r in range(base.shape[0]):
             z0 = head(norm(base[r : r + 1])).float()[0]
             dz = head(norm(moved[r : r + 1])).float()[0] - z0
@@ -223,8 +240,7 @@ def _newton_alpha(
             count += int(z0.shape[0])
             sequence += 1
             del z0, dz, logp0, p0, ref, pref, mean
-        del state, base, moved
-    set_weights(dense)
+    del bases, moves
     info = {"grad": grad / count, "curv": curv / count, "kl0": kl0 / count}
     raw = grad / curv if curv > 0.0 else 0.0
     alpha = min(max(raw, 0.0), 1.0)
