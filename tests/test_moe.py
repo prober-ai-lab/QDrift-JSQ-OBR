@@ -64,7 +64,13 @@ def test_wrapped_rotated_model_is_exact() -> None:
     ids = torch.randint(0, 512, (2, 24))
     ref = model(ids).logits
     wrap_model(model)
-    for layer in model.model.layers:
+    unrotated = model(ids).logits  # not yet rotated: the exact W x
+    assert torch.allclose(unrotated, ref, atol=1e-5, rtol=1e-5), float((unrotated - ref).abs().max())
+    for layer in model.model.layers[:2]:  # a mix of rotated and unrotated blocks
+        rotate_block_(layer)
+    out = model(ids).logits
+    assert torch.allclose(out, ref, atol=1e-4, rtol=1e-4), float((out - ref).abs().max())
+    for layer in model.model.layers[2:]:
         rotate_block_(layer)
     out = model(ids).logits
     assert torch.allclose(out, ref, atol=1e-4, rtol=1e-4), float((out - ref).abs().max())

@@ -37,6 +37,7 @@ __all__ = [
     "fake_quant",
     "hadamard",
     "head_logits",
+    "mark_rotated",
     "load_moe",
     "move_block",
     "offload_moe",
@@ -106,9 +107,12 @@ class HadamardLinear(nn.Module):
         self.a_bits = 16
         self.a_grid = "midtread"
         self.tap: Callable[[torch.Tensor], None] | None = None
+        # False until rotate_block_ (or a checkpoint) puts W H in ``weight``: the
+        # unrotated module computes the exact W x, so a block can run before rotation.
+        self.rotated = False
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        z = hadamard(x)
+        z = hadamard(x) if self.rotated else x
         if self.tap is not None:
             self.tap(z)
         return F.linear(fake_quant(z, self.a_bits, self.a_grid), self.weight)
@@ -137,6 +141,7 @@ class QMoE(nn.Module):
         self.a_bits = 16
         self.a_grid = "midtread"
         self.tap: Callable[[torch.Tensor, torch.Tensor], None] | None = None
+        self.rotated = False  # as HadamardLinear.rotated, for the routed experts
 
     def forward(self, hidden: torch.Tensor) -> torch.Tensor:
         shape = hidden.shape
@@ -144,7 +149,7 @@ class QMoE(nn.Module):
         _, weights, idx = self.gate(x)
         if self.tap is not None:
             self.tap(x, idx)
-        zq = fake_quant(hadamard(x), self.a_bits, self.a_grid)
+        zq = fake_quant(hadamard(x) if self.rotated else x, self.a_bits, self.a_grid)
         shared = F.silu(F.linear(zq, self.shared_gate.weight)) * F.linear(zq, self.shared_up.weight)
         shared = self.shared_down(shared)
         out = self.experts(zq, idx, weights)
@@ -154,7 +159,8 @@ class QMoE(nn.Module):
     def expert_hidden(self, e: int, z: torch.Tensor) -> torch.Tensor:
         """Expert ``e``'s down-projection input ``H (silu(G z) * U z)`` (before quantization)."""
         g, u = F.linear(z, self.gate_up[e]).chunk(2, dim=-1)
-        return hadamard(F.silu(g) * u)
+        a = F.silu(g) * u
+        return hadamard(a) if self.rotated else a
 
     def experts(self, zq: torch.Tensor, idx: torch.Tensor, weights: torch.Tensor) -> torch.Tensor:
         out = torch.zeros(zq.shape[0], self.down.shape[1], dtype=zq.dtype, device=zq.device)
@@ -215,6 +221,14 @@ def rotate_block_(layer: nn.Module) -> None:
     for e in range(moe.num_experts):
         _rotate_input_(moe.gate_up.data[e])
         _rotate_input_(moe.down.data[e])
+    mark_rotated(layer)
+
+
+def mark_rotated(layer: nn.Module) -> None:
+    """Declare ``layer``'s compressed weights to be in the rotated basis ``W H``."""
+    for module in layer.modules():
+        if isinstance(module, (HadamardLinear, QMoE)):
+            module.rotated = True
 
 
 def set_activation_bits(model: nn.Module, bits: int, grid: str) -> None:

@@ -264,16 +264,9 @@ def compress_moe(
     if auto:
         c4, c4_record = get_c4_train(AUTO_HELDOUT, recipe.seqlen, tokenizer, seed=recipe.rotation.seed)
         wt = get_wikitext2_heldout(AUTO_HELDOUT, recipe.seqlen, tokenizer, recipe.rotation.seed, recipe.nsamples)
-        # The rotation is exact, so the reference is the BF16 model's (blocks rotate on arrival).
-        for layer in model.model.layers:
-            move_block(layer, device)
-            rotate_block_(layer)
-            move_block(layer, "cpu")
+        # Unrotated blocks compute the exact BF16 model; each block rotates on arrival.
         heldout = _Heldout(model, _batch_chunks(c4 + wt, recipe.batch_size), device)
         heldout_record = {"c4": c4_record, "wikitext2_train": AUTO_HELDOUT}
-        rotated = True
-    else:
-        rotated = False
 
     qparams = qrange(recipe.weight.bits, recipe.weight.grid)
     tensors: dict[str, torch.Tensor] = {}
@@ -327,8 +320,7 @@ def compress_moe(
         if max_blocks and b >= max_blocks:
             break
         move_block(layer, device)
-        if not rotated:
-            rotate_block_(layer)
+        rotate_block_(layer)
         groups = block_targets(b, layer)
         fp = None
         if dual:
@@ -397,7 +389,9 @@ def compress_moe(
         hidden_c = _run(layer, hidden_c, kwargs, device)
         if heldout is not None:
             heldout.advance(layer)
-        move_block(layer, "cpu")
+        # The block is done: its codes are in ``tensors`` and nothing reads it again,
+        # so it is dropped instead of parked (host memory falls as the run proceeds).
+        move_block(layer, "meta")
         torch.cuda.empty_cache()
         print(f"block {b + 1}/{len(layers)} done, tokens/expert min={min(counts)} "
               f"median={sorted(counts)[len(counts) // 2]} max={max(counts)} "

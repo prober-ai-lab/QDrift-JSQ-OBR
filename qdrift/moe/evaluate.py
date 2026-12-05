@@ -23,6 +23,7 @@ from qdrift.data.tokenizer import load_tokenizer
 from qdrift.moe.qwen4 import (
     block_targets,
     load_moe,
+    mark_rotated,
     move_block,
     place_on_devices,
     rotate_block_,
@@ -72,6 +73,7 @@ def load_compressed_moe(checkpoint: str | Path, devices: list[str], manifest_pat
             for target in targets:
                 target.set(dequantized_weight(config, tensors, target.name, devices[0]))
                 loaded += 1
+        mark_rotated(layer)
     if loaded != len(config["layers"]):
         raise ValueError(f"checkpoint has {len(config['layers'])} layers, the model {loaded}")
     del tensors
