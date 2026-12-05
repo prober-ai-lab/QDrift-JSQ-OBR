@@ -139,37 +139,35 @@ class _Heldout:
         self.hidden = [h.to("cpu") for h in start.hidden]
         self.kwargs = list(start.kwargs)
         self.model, self.device = model, device
-        self.reference = None
-        self.reference = self.suffix(0)
+        self.reference = self.reference_logprobs()
 
     @torch.no_grad()
-    def through(self, first: int) -> list[torch.Tensor]:
+    def through(self, first: int, reference: bool = False) -> list[torch.Tensor]:
+        """Held-out states through blocks ``first`` on.  Block ``first`` is the one being
+        compressed, already on the device, except for the reference pass (``first = 0``
+        before any block is touched), which shuttles every block like a later one."""
         layers = list(self.model.model.layers)
         states = [h.to(self.device) for h in self.hidden]
         for index in range(first, len(layers)):
             layer = layers[index]
             # Block ``first`` is already on the device; later blocks are unchanged, so
             # they are copied in and dropped, never copied back.
-            with contextlib.nullcontext() if index == first else on_device(layer, self.device):
+            resident = index == first and not reference
+            with contextlib.nullcontext() if resident else on_device(layer, self.device):
                 for i, (state, extra) in enumerate(zip(states, self.kwargs, strict=True)):
                     value = layer(state, **extra)
                     states[i] = value[0] if isinstance(value, (tuple, list)) else value
         return states
 
     @torch.no_grad()
-    def suffix(self, first: int) -> list[torch.Tensor]:
-        """Per-sequence log-probabilities (host, fp16) from block ``first`` on.  Block
-        ``first`` must already be on the device when ``first > 0``."""
-        if first == 0:
-            move_block(self.model.model.layers[0], self.device)
+    def reference_logprobs(self) -> list[torch.Tensor]:
+        """The rotated full-precision model's per-sequence log-probabilities (host, fp16)."""
         out = []
-        for state in self.through(first):
+        for state in self.through(0, reference=True):
             for row in range(state.shape[0]):
                 logits = head_logits(self.model, state[row : row + 1]).float()[0]
                 out.append(torch.log_softmax(logits, dim=-1).to("cpu", torch.float16))
                 del logits
-        if first == 0:
-            move_block(self.model.model.layers[0], "cpu")
         return out
 
     @torch.no_grad()

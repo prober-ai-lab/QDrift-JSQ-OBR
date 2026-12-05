@@ -113,3 +113,23 @@ def test_on_device_runs_a_block_and_restores_the_host_copy() -> None:
         assert all(p.is_cuda for p in block.parameters())
     assert {name: p.data_ptr() for name, p in layer.named_parameters()} == before
     assert not any(p.is_cuda for p in layer.parameters())
+
+
+@torch.no_grad()
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+def test_on_device_rotates_the_copy_to_the_same_bits() -> None:
+    """A block run through on_device (rotated on the device copy) gives bit-identical
+    outputs to the same block rotated for good: auto's reference matches its suffix."""
+    from qdrift.moe.qwen4 import move_block, on_device
+
+    model = _tiny().to(torch.bfloat16)
+    wrap_model(model)
+    layer = model.model.layers[0]
+    x = torch.randn(2, 16, 64 * 4, dtype=torch.bfloat16, device="cuda")
+    position = model.model.rotary_emb.to("cuda")(x, torch.arange(16, device="cuda").view(1, 1, -1).expand(3, 2, -1))
+    with on_device(layer, "cuda") as block:
+        transient = block(x, position_embeddings=position)
+    assert not layer.mlp.rotated and not any(p.is_cuda for p in layer.parameters())
+    move_block(layer, "cuda")
+    rotate_block_(layer)
+    assert torch.equal(layer(x, position_embeddings=position), transient)

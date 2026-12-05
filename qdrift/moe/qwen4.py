@@ -86,12 +86,18 @@ def fake_quant(z: torch.Tensor, bits: int, grid: str) -> torch.Tensor:
 
 
 def _rotate_input_(weight: torch.Tensor) -> None:
-    """``W <- W H`` in place (float64, on the weight's device)."""
-    h = hadamard_matrix(weight.shape[-1], weight.device, torch.float64)
+    """``W <- W H`` in place, in float32 without TF32 (exact to well below BF16's
+    rounding; deterministic, so every copy of a block rotates to the same bits)."""
+    h = hadamard_matrix(weight.shape[-1], weight.device, torch.float32)
     flat = weight.reshape(-1, weight.shape[-1])
-    for start in range(0, flat.shape[0], 8192):
-        part = flat[start : start + 8192]
-        part.copy_((part.double() @ h).to(weight.dtype))
+    tf32 = torch.backends.cuda.matmul.allow_tf32
+    torch.backends.cuda.matmul.allow_tf32 = False
+    try:
+        for start in range(0, flat.shape[0], 8192):
+            part = flat[start : start + 8192]
+            part.copy_((part.float() @ h).to(weight.dtype))
+    finally:
+        torch.backends.cuda.matmul.allow_tf32 = tf32
 
 
 class HadamardLinear(nn.Module):
@@ -322,10 +328,12 @@ def move_block(layer: nn.Module, device: torch.device | str) -> None:
 
 class on_device:
     """Run a host-parked block on ``device`` without copying it back: the host tensors
-    are kept and restored on exit, so an unchanged block costs one host-to-device copy."""
+    are kept and restored on exit, so an unchanged block costs one host-to-device copy.
+    An unrotated block is rotated on the device copy (``rotate``), so the block computes
+    exactly what it will compute once :func:`rotate_block_` has run on it for good."""
 
-    def __init__(self, layer: nn.Module, device: torch.device | str) -> None:
-        self.layer, self.device = layer, device
+    def __init__(self, layer: nn.Module, device: torch.device | str, rotate: bool = True) -> None:
+        self.layer, self.device, self.rotate = layer, device, rotate
 
     def __enter__(self) -> nn.Module:
         holder = _ngram(self.layer)
@@ -337,12 +345,19 @@ class on_device:
                     continue
                 self.saved.append((tensor, tensor.data))
                 tensor.data = tensor.data.to(self.device, non_blocking=True)
+        wrapped = [m for m in self.layer.modules() if isinstance(m, (HadamardLinear, QMoE))]
+        self.unrotated = [m for m in wrapped if not m.rotated]
+        if self.rotate and self.unrotated:
+            rotate_block_(self.layer)
         return self.layer
 
     def __exit__(self, *exc) -> None:
         for tensor, host in self.saved:
             tensor.data = host
         self.saved = []
+        if self.rotate:
+            for module in self.unrotated:  # the host copy is still unrotated
+                module.rotated = False
 
 
 def _globals(model: nn.Module) -> list[nn.Module]:
