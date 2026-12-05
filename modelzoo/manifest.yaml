@@ -29,3 +29,8 @@ models:
     revision: main
     local_path: modelzoo/llama3-70b
     dtype: float16
+  qwen4-35b-a3b:
+    hf_id: Qwen/Qwen4-35B-A3B
+    revision: main
+    local_path: modelzoo/qwen4-35b-a3b
+    dtype: bfloat16

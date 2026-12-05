@@ -19,7 +19,7 @@ Name -> paper table:
     main_results · grid_vs_prec · seed_robustness · alpha_sweep · mask_selection
     · gemm_efficiency · deploy_efficiency · compression_time · asymmetric_overfit
     · localization · zeroshot · zeroshot_full · mask_sources
-    · quant_backends_s70 · calibration_ablation
+    · quant_backends_s70 · calibration_ablation · moe_results
 
 Every comparison against OBR in the main tables pairs OBR on its own WikiText-2 protocol
 (``T.OBR_CALIB``) with QDrift on MGAA's mixed set (``T.QD_CALIB``); the objective
@@ -549,6 +549,59 @@ def zeroshot_full(runs) -> tuple[str, str]:
 
 
 # --------------------------------------------------------------------------- #
+# Appendix -- the Mixture-of-Experts exploration (Qwen4-35B-A3B)
+# --------------------------------------------------------------------------- #
+MOE_MODEL = "qwen4-35b-a3b"
+MOE_DISP = "Qwen4-35B-A3B"
+MOE_SPEC = (("W4A4", "s50"), ("W4A4", "4to8p-obs"), ("W2A16", "s50"))
+
+
+def moe_pairs(runs) -> list[tuple[str, str, dict | None, dict | None]]:
+    """``(bits, pattern, OBR, QDrift)`` of every MoE setting, on the main tables' protocol."""
+    return [(bits, pattern, *T.head_pair(runs, MOE_MODEL, bits, pattern)) for bits, pattern in MOE_SPEC]
+
+
+def moe_reference() -> dict | None:
+    path = FP16_RESULTS / f"{MOE_MODEL}__zeroshot.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
+def moe_results(runs) -> tuple[str, str]:
+    """WikiText-2 test PPL and zero-shot accuracy of OBR and QDrift on Qwen4-35B-A3B,
+    with the uncompressed BF16 model as reference; the better of each pair is bold."""
+    def num(value, digits=1):
+        return T.PENDING if value is None else f"{value:.{digits}f}"
+
+    cols = [key for key, _ in ZEROSHOT_TASKS]
+    ref = moe_reference()
+    rows = [" & ".join(["BF16 reference", "--",
+                        num((ref or {}).get("ppl", {}).get("wikitext2"), 2),
+                        *[num(((ref or {}).get("zeroshot") or {}).get(k)) for k in cols]])]
+    blocks = [rows]
+    for bits, pattern, obr, qd in moe_pairs(runs):
+        setting = T.BITS_LABEL[bits] + (" 4:8p" if pattern.startswith("4to8") else f" {SPARSITY_DISP[pattern]}")
+        values = []
+        for record in (obr, qd):
+            ppl = (record or {}).get("ppl", {}).get("wikitext2")
+            zs = (record or {}).get("zeroshot") or {}
+            values.append([ppl, *[zs.get(k) for k in cols]])
+        cells = [[], []]
+        for j in range(len(values[0])):
+            digits = 2 if j == 0 else 1
+            a, b = values[0][j], values[1][j]
+            better = None
+            if a is not None and b is not None and round(a, digits) != round(b, digits):
+                better = (0 if a < b else 1) if j == 0 else (0 if a > b else 1)
+            for i in (0, 1):
+                text = num(values[i][j], digits)
+                cells[i].append(f"$\\mathbf{{{text}}}$" if better == i else text)
+        blocks.append([" & ".join([setting, "OBR", *cells[0]]),
+                       " & ".join(["", "QDrift", *cells[1]])])
+    header = "Setting & Method & Wiki2 PPL & " + " & ".join(label for _, label in ZEROSHOT_TASKS)
+    return "moe_results", _render("llc" + "c" * len(ZEROSHOT_TASKS), header, blocks)
+
+
+# --------------------------------------------------------------------------- #
 # Tables A and B -- mask sources and quantization backends (LLaMA-2-7B, seed 42)
 # --------------------------------------------------------------------------- #
 MASK_SOURCE_SETTINGS = (("W4A4", "s70"),)
@@ -672,6 +725,7 @@ BUILDERS = {
     "zeroshot": zeroshot,
     "zeroshot_full": zeroshot_full,
     "calibration_ablation": calibration_ablation,
+    "moe_results": moe_results,
 }
 
 

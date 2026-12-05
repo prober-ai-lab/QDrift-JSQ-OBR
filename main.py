@@ -17,6 +17,7 @@ from benchmark.eval.evaluation import (
     zeroshot_eval,
 )
 from qdrift.compress.pipeline import compress, compress_regimes, parse_devices
+from qdrift.moe import is_moe
 from qdrift.compress.recipe import (
     MASK_SELECT,
     PRUNING_CRITERIA,
@@ -230,6 +231,8 @@ def _add_run_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--results-dir", default="results/v2", help="where the result JSON goes: results/v2 (default), results/v2_tables (mask-source and backend ablations) or results/v2_timing (paired compression timing); checkpoints always go to checkpoints/v2")
     parser.add_argument("--lm-eval-tasks", default=",".join(ZEROSHOT_TASKS))
     parser.add_argument("--drop-checkpoint", action="store_true", help="delete the checkpoint once it is evaluated")
+    parser.add_argument("--eval-devices", default="", help="MoE models: comma-separated CUDA devices the evaluation spreads the model over (default: --devices)")
+    parser.add_argument("--eval-only", action="store_true", help="MoE models: evaluate the existing checkpoint of this run name")
     parser.add_argument("--eval-shard", action="store_true", help="shard the eval model across all visible GPUs (device_map=auto) for models too big for one card; off by default so 7B/8B stays byte-identical")
     # fmt: on
 
@@ -244,6 +247,10 @@ def _run(args: argparse.Namespace, recipe: CompressionRecipe) -> int:
         run_metadata,
         run_name,
     )
+    if is_moe(recipe.model):
+        from qdrift.moe.run import run as moe_run
+
+        return moe_run(args, recipe, _devices(args))
     name = run_name(recipe)
     checkpoint = CHECKPOINTS_V2 / f"{name}.safetensors"
     sidecar = checkpoint.with_suffix(".json")
@@ -310,6 +317,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     _add_compress_arguments(run_parser)
     _add_run_arguments(run_parser)
 
+    reference_parser = subparsers.add_parser(
+        "moe-reference",
+        help="perplexity and zero-shot of the uncompressed MoE model (results/fp16)",
+    )
+    _add_common_arguments(reference_parser)
+    _add_compress_arguments(reference_parser)
+    _add_run_arguments(reference_parser)
+
     benchmark_parser = subparsers.add_parser(
         "benchmark",
         help="evaluate the four checkpoints selected by the recipe",
@@ -324,6 +339,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _compress(args, recipe)
     if args.command == "run":
         return _run(args, recipe)
+    if args.command == "moe-reference":
+        from qdrift.moe.run import reference
+
+        return reference(args, args.model, _devices(args))
     return run_benchmark(recipe, args)
 
 

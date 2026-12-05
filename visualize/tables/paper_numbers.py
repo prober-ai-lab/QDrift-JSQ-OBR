@@ -67,6 +67,9 @@ Keys are ``/``-separated; ``<m>`` is a model id (``llama2-7b``, ``llama3.1-8b``,
     deploy/<m>/<fmt>/{mem-ratio,prefill-speedup,decode-speedup,thr16-speedup}  against FP16
     masks/<s>/<source>/{obr,qd,delta}                 mask sources (LLaMA-2-7B)
     backends/<s>/<backend>/{obr,asym,qd}              quantization backends (LLaMA-2-7B)
+    moe/ref/{ppl,zs-avg}, moe/<setting>/{obr,qd}/{ppl,zs-avg}, moe/<setting>/{ppl-delta,zs-diff}
+    moe/{settings,ppl-wins,agree-min,agree-max,alpha-mean,empty-experts}, moe/time/{obr,qd}-hours
+                                                      Qwen4-35B-A3B (MoE exploration)
 
 A known key whose result has not been measured yet is ``???`` (``T.PENDING``).  A range,
 count or mean is ``--`` until every run behind it has a result.
@@ -666,6 +669,52 @@ def feasible_numbers(n: Numbers) -> None:
         n["feasible/layers"] = str(layers)
 
 
+def moe_numbers(n: Numbers, runs) -> None:
+    """The Mixture-of-Experts exploration (Qwen4-35B-A3B)."""
+    ref = P.moe_reference()
+    if ref is None:
+        n.pending("moe/ref", "ppl", "zs-avg")
+    else:
+        n["moe/ref/ppl"] = f"{ref['ppl']['wikitext2']:.2f}"
+        n["moe/ref/zs-avg"] = f"{ref['zeroshot']['avg']:.1f}"
+    wins, done, agree, alphas, empty, hours = 0, 0, [], [], [], {}
+    for bits, pattern, obr, qd in P.moe_pairs(runs):
+        sid = setting_id(bits, pattern)
+        for side, record in (("obr", obr), ("qd", qd)):
+            if record is None:
+                n.pending(f"moe/{sid}/{side}", "ppl", "zs-avg")
+                continue
+            n[f"moe/{sid}/{side}/ppl"] = f"{record['ppl']['wikitext2']:.2f}"
+            zs = record.get("zeroshot")
+            n[f"moe/{sid}/{side}/zs-avg"] = f"{zs['avg']:.1f}" if zs else T.PENDING
+            moe = record.get("moe") or {}
+            empty.append(moe.get("experts_without_tokens", 0))
+            if record.get("compress_s"):
+                hours.setdefault(side, []).append(record["compress_s"] / 3600)
+        if obr is None or qd is None:
+            n.pending(f"moe/{sid}", "ppl-delta", "zs-diff")
+            continue
+        done += 1
+        delta = T.delta_vs_obr(qd, obr)
+        wins += delta < 0
+        n[f"moe/{sid}/ppl-delta"] = signed(delta)
+        oz, qz = obr.get("zeroshot"), qd.get("zeroshot")
+        n[f"moe/{sid}/zs-diff"] = signed(qz["avg"] - oz["avg"]) if oz and qz else T.PENDING
+        moe = qd.get("moe") or {}
+        agree += moe.get("routing_agreement", [])
+        alphas += [info["alpha"] for info in (moe.get("alpha") or {}).values()]
+    complete = done == len(P.MOE_SPEC)
+    n["moe/settings"] = str(len(P.MOE_SPEC))
+    n["moe/ppl-wins"] = str(wins) if complete else "--"
+    n["moe/agree-min"] = f"{100 * min(agree):.1f}" if complete and agree else "--"
+    n["moe/agree-max"] = f"{100 * max(agree):.1f}" if complete and agree else "--"
+    n["moe/alpha-mean"] = f"{statistics.mean(alphas):.2f}" if complete and alphas else "--"
+    n["moe/empty-experts"] = str(max(empty)) if complete and empty else "--"
+    for side in ("obr", "qd"):
+        values = hours.get(side, [])
+        n[f"moe/time/{side}-hours"] = f"{statistics.mean(values):.1f}" if complete and values else "--"
+
+
 def collect() -> Numbers:
     runs = T.load_runs()
     n = Numbers()
@@ -681,6 +730,7 @@ def collect() -> Numbers:
     grid_numbers(n)
     feasible_numbers(n)
     efficiency_numbers(n)
+    moe_numbers(n, runs)
     return n
 
 
