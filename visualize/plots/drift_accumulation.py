@@ -68,9 +68,7 @@ def drift_figure(rows: list[dict], nll: dict, model: str) -> None:
     fig, ax = S.plt.subplots(figsize=(3.6, 2.3))
     for comp in comps_of(rows):
         blocks, drift = per_block(rows, comp, "drift", types={"q"})
-        label = S.COMP_LABEL[comp]
-        if nll.get(comp) is not None:
-            label += f" (PPL {math.exp(nll[comp]):.2f})"
+        label = S.COMP_LABEL[comp]  # perplexities (16 sequences) go in the paper caption
         ax.plot(
             blocks,
             drift,
@@ -82,9 +80,7 @@ def drift_figure(rows: list[dict], nll: dict, model: str) -> None:
     ax.set_yscale("log")
     ax.set_xlabel("block")
     ax.xaxis.set_major_locator(MaxNLocator(integer=True))
-    ax.set_ylabel(r"$\|\Delta X\|/\|X\|$ at block input")
-    if nll.get("dense") is not None:
-        S.panel_label(ax, f"input drift (dense PPL {math.exp(nll['dense']):.2f})")
+    ax.set_ylabel(r"$\|\Delta\|_F/\|X\|_F$ at block input")
     ax.legend(loc="lower right")
     S.save(fig, S.figure_name(STEM, model, "input-drift-vs-depth"))
 

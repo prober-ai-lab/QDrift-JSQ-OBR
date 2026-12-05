@@ -29,14 +29,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 TABLES = ROOT / "tables"
-RESULTS_V2 = ROOT / "results" / "v2"
+# Cached result records.  QDRIFT_RESULTS points the generators at another copy of
+# ``results/`` (e.g. the worktree that ran a campaign) without moving any record.
+RESULTS = Path(os.environ.get("QDRIFT_RESULTS", ROOT / "results"))
+RESULTS_V2 = RESULTS / "v2"
 # Runs of the mask-source and quantization-backend tables.  They differ from the main
 # runs in fields that load_runs does not key on, so they live in their own folder.
-RESULTS_TABLES = ROOT / "results" / "v2_tables"
+RESULTS_TABLES = RESULTS / "v2_tables"
 # Paired OBR/QDrift compressions on otherwise idle GPUs, for compression time only.  Records
 # are added after their logs have been checked for other load.  They have no perplexity
 # and the same names as the main runs, so they live in their own folder.
-RESULTS_TIMING = ROOT / "results" / "v2_timing"
+RESULTS_TIMING = RESULTS / "v2_timing"
 
 # Printed for a result that has not been measured yet.
 PENDING = "???"
@@ -154,6 +157,25 @@ def mean_alpha(record: dict) -> float | None:
     if not mixes:
         return None
     return statistics.mean(m["alpha"] for m in mixes)
+
+
+# Layer groups that share an input, and so one alpha_g (``--mix-rule auto``).
+ALPHA_GROUPS = (("qkv", "q/k/v"), ("o", "attn. output"), ("gateup", "gate/up"), ("down", "down"))
+_PROJ_GROUP = {"q_proj": "qkv", "k_proj": "qkv", "v_proj": "qkv", "o_proj": "o",
+               "gate_proj": "gateup", "up_proj": "gateup", "down_proj": "down"}
+_LAYER_RE = re.compile(r"layers\.(?P<block>\d+)\..*\.(?P<proj>\w+_proj)$")
+
+
+def group_alphas(record: dict) -> dict[tuple[int, str], float] | None:
+    """``{(block, group): alpha_g}`` of a QDrift run, one entry per layer group (the
+    layers of a group share their weight), or ``None`` without per-layer weights."""
+    out: dict[tuple[int, str], float] = {}
+    for name, layer in (record.get("layers") or {}).items():
+        match = _LAYER_RE.search(name)
+        if match is None or "mix" not in layer:
+            continue
+        out.setdefault((int(match["block"]), _PROJ_GROUP[match["proj"]]), layer["mix"]["alpha"])
+    return out or None
 
 
 def grid_size(tags: dict[str, dict]) -> int:

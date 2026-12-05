@@ -24,7 +24,7 @@ import json  # noqa: E402
 import style as S  # noqa: E402
 
 MODEL = "llama2-7b"
-BENCH = Path(__file__).resolve().parents[2] / "results" / "benchmarks"
+BENCH = S.RESULTS_ROOT / "benchmarks"
 # One-off measurement, not saved as a record: fp16 LLaMA-2-7B with a 50% unstructured
 # SparseGPT mask and no quantization, WikiText-2 test at 2048.
 SPARSE_ONLY_PPL = 6.39

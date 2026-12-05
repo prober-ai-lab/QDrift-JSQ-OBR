@@ -19,6 +19,11 @@ Keys are ``/``-separated; ``<m>`` is a model id (``llama2-7b``, ``llama3.1-8b``,
     <m>/qd-delta-{min,max}                            signed range of qd-delta over a model's rows
     overfit/w4a4-s50/max-abs                          largest |pure-delta| at W4A4KV4 50%
     <m>/<s>/mean-alpha                                QDrift's per-layer alpha, mean over layers
+    <m>/<s>/qd-vs-obr-mix                             signed % of QDrift vs OBR on the mixed set, test
+    head/mix-ppl-wins                                 main rows where QDrift beats OBR on the mixed set
+    mean-alpha-{min,max}, grid-alpha-{min,max}        ranges over the main rows / the 7B grid
+    <m>/<s>/alpha/<g>/{early,late}                    mean alpha_g of group <g> (qkv, o, gateup, down)
+                                                      over the first / second half of the blocks
     llama2-7b/<s>/{grid,grid-val,grid-delta,grid-alpha,grid-runs}
                                                       best fixed grid point (validation-selected)
     llama2-7b/<s>/grid-share                          (OBR - QDrift) / (OBR - grid), % of test PPL
@@ -76,6 +81,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import statistics
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -127,6 +133,7 @@ def main_numbers(n: Numbers, runs) -> None:
     """Headline rows (OBR on WikiText-2 against QDrift on the mixed set) and, on the mixed
     set, OBR (``obr-mix``), the pure target and the validation-selected grid point."""
     model_deltas, overfit_s50, grid_share = defaultdict(list), [], []
+    mix_deltas, mean_alphas, grid_alphas = [], [], []
     missing: set[str] = set()  # models with a main row that has no QDrift perplexity yet
     grid_done = True
     for model, bits, pattern in P.MAIN_SPEC + [s for s in P.OVERFIT_SPEC if s not in P.MAIN_SPEC]:
@@ -164,6 +171,13 @@ def main_numbers(n: Numbers, runs) -> None:
             model_deltas[model].append(round(delta, 1))
             mean = T.mean_alpha(sel)
             n[f"{base}/mean-alpha"] = f"{mean:.2f}" if mean is not None else T.PENDING
+            if mean is not None:
+                mean_alphas.append(mean)
+            if obr_mix is not None:
+                mix_deltas.append(T.delta_vs_obr(sel, obr_mix))
+                n[f"{base}/qd-vs-obr-mix"] = signed(mix_deltas[-1])
+            else:
+                n.pending(base, "qd-vs-obr-mix")
         if (model, bits, pattern) not in P.GRID_SPEC:
             continue
         _, _, grid = T.select(mix)
@@ -174,6 +188,7 @@ def main_numbers(n: Numbers, runs) -> None:
         n.ppl(f"{base}/grid", grid)
         n[f"{base}/grid-delta"] = signed(T.delta_vs_obr(grid, obr_mix))
         n[f"{base}/grid-alpha"] = f"{T.alpha_of(grid['calibration']):g}"
+        grid_alphas.append(T.alpha_of(grid["calibration"]))
         n[f"{base}/grid-runs"] = f"{len(P.GRID_ALPHAS)}"
         o, q, g = (r["ppl"]["wikitext2"] for r in (obr_mix, sel, grid))
         grid_share.append(100 * (o - q) / (o - g) if o != g else float("inf"))
@@ -183,6 +198,7 @@ def main_numbers(n: Numbers, runs) -> None:
         n["grid-qd-wins"] = f"{sum(s > 100 for s in grid_share)}"
         n["grid-grid-wins"] = f"{sum(s < 100 for s in grid_share)}"
         n["grid-settings"] = f"{len(grid_share)}"
+        n["grid-alpha-min"], n["grid-alpha-max"] = f"{min(grid_alphas):g}", f"{max(grid_alphas):g}"
     else:
         n.pending("", "grid-share-min", "grid-share-max", "grid-qd-wins", "grid-grid-wins", "grid-settings")
     for model in P.MODEL_DISP:
@@ -198,6 +214,32 @@ def main_numbers(n: Numbers, runs) -> None:
     else:
         n["head/ppl-wins"] = f"{sum(d < 0 for v in model_deltas.values() for d in v)}"
         n["head/settings"] = f"{rows}"
+    if missing or len(mix_deltas) != rows or len(mean_alphas) != rows:
+        n.pending("", "head/mix-ppl-wins", "mean-alpha-min", "mean-alpha-max")
+    else:
+        n["head/mix-ppl-wins"] = f"{sum(d < 0 for d in mix_deltas)}"
+        n["mean-alpha-min"], n["mean-alpha-max"] = f"{min(mean_alphas):.2f}", f"{max(mean_alphas):.2f}"
+
+
+# Settings whose alpha_g profile the text summarizes (and Fig. alpha-profile plots).
+ALPHA_PROFILE_SPEC = [(m, "W4A4", "s70") for m in P.MODEL_DISP]
+
+
+def alpha_profile_numbers(n: Numbers, runs) -> None:
+    """Mean alpha_g per layer group over the first and the second half of the blocks."""
+    for model, bits, pattern in ALPHA_PROFILE_SPEC:
+        base = f"{model}/{setting_id(bits, pattern)}/alpha"
+        _, sel = T.head_pair(runs, model, bits, pattern)
+        alphas = T.group_alphas(sel) if sel is not None else None
+        for group, _ in T.ALPHA_GROUPS:
+            if alphas is None:
+                n.pending(f"{base}/{group}", "early", "late")
+                continue
+            blocks = sorted(b for b, g in alphas if g == group)
+            half = (blocks[-1] + 1) // 2
+            for part, keep in (("early", lambda b: b < half), ("late", lambda b: b >= half)):
+                values = [alphas[(b, group)] for b in blocks if keep(b)]
+                n[f"{base}/{group}/{part}"] = f"{statistics.mean(values):.2f}"
 
 
 def seed_numbers(n: Numbers, runs) -> None:
@@ -492,7 +534,7 @@ def heldout_numbers(n: Numbers, rows: list[dict]) -> None:
         n[f"{key}/removed-kept"] = f"{100 * held / cal:.0f}"
 
 
-GRID_MINITEST = sorted((T.ROOT / "results" / "minitests").glob("grid_sparsity_crossover__*.json"))
+GRID_MINITEST = sorted((T.RESULTS / "minitests").glob("grid_sparsity_crossover__*.json"))
 
 
 def grid_numbers(n: Numbers) -> None:
@@ -564,13 +606,14 @@ FEASIBLE_SUPPORTS = (
 )
 
 
-def feasible_numbers(n: Numbers) -> None:
+def feasible_summary() -> list[dict]:
     """Appendix B (feasible_correction minitest, LLaMA-2-7B, OBR prefix), as
     visualize/plots/feasible_correction.py draws it: per block, the ratio of the summed
-    numerator to the summed denominator; then the mean over blocks."""
-    rho_all, held_all, below = [], [], []
+    numerator to the summed denominator; then the mean over blocks.  One dict per support
+    with ``key``, ``rho``, ``held``, ``held_early``, ``held_deep``, ``below``, ``layers``."""
+    out = []
     for tag, key in FEASIBLE_SUPPORTS:
-        paths = sorted((T.ROOT / "results" / "minitests").glob(
+        paths = sorted((T.RESULTS / "minitests").glob(
             f"feasible_correction__llama2-7b__*_{tag}__obr-prefix.json"))
         if not paths:
             continue
@@ -587,27 +630,40 @@ def feasible_numbers(n: Numbers) -> None:
         held = [sums[b][2] / sums[b][3] for b in blocks]
         half = len(blocks) // 2
         mean = lambda v: sum(v) / len(v)  # noqa: E731
-        n[f"feasible/{key}/rho"] = f"{mean(rho):.2f}"
-        n[f"feasible/{key}/held"] = f"{mean(held):.2f}"
-        n[f"feasible/{key}/held-early"] = f"{mean(held[:half]):.2f}"
-        n[f"feasible/{key}/held-deep"] = f"{mean(held[half:]):.2f}"
         layers = [r["held_num"] / r["held_den"] for r in rows if r["held_den"] > 0]
-        n[f"feasible/{key}/held-below"] = str(sum(v < 1 for v in layers))
-        rho_all.append(mean(rho))
-        held_all.append(mean(held))
-        below.append(sum(v < 1 for v in layers))
+        out.append({"key": key, "rho": mean(rho), "held": mean(held),
+                    "held_early": mean(held[:half]), "held_deep": mean(held[half:]),
+                    "below": sum(v < 1 for v in layers), "layers": len(layers)})
+    return out
+
+
+def feasible_numbers(n: Numbers) -> None:
+    """Appendix B numbers from ``feasible_summary``."""
+    rho_all, held_all, below = [], [], []
+    for s in feasible_summary():
+        key = s["key"]
+        n[f"feasible/{key}/rho"] = f"{s['rho']:.2f}"
+        n[f"feasible/{key}/held"] = f"{s['held']:.2f}"
+        n[f"feasible/{key}/held-early"] = f"{s['held_early']:.2f}"
+        n[f"feasible/{key}/held-deep"] = f"{s['held_deep']:.2f}"
+        n[f"feasible/{key}/held-below"] = str(s["below"])
+        rho_all.append(s["rho"])
+        held_all.append(s["held"])
+        below.append(s["below"])
+        layers = s["layers"]
     if rho_all:
         n["feasible/rho-min"], n["feasible/rho-max"] = f"{min(rho_all):.2f}", f"{max(rho_all):.2f}"
         n["feasible/held-min"], n["feasible/held-max"] = (
             f"{min(held_all):.2f}", f"{max(held_all):.2f}")
         n["feasible/held-below-min"] = str(min(below))
-        n["feasible/layers"] = str(len(layers))
+        n["feasible/layers"] = str(layers)
 
 
 def collect() -> Numbers:
     runs = T.load_runs()
     n = Numbers()
     main_numbers(n, runs)
+    alpha_profile_numbers(n, runs)
     seed_numbers(n, runs)
     zeroshot_numbers(n, runs)
     time_numbers(n)

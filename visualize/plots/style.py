@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 
@@ -24,7 +25,9 @@ import numpy as np  # noqa: E402
 from matplotlib.colors import LinearSegmentedColormap  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-RESULTS = ROOT / "results" / "minitests"
+# Cached result records; QDRIFT_RESULTS overrides ``results/`` (see tablekit.RESULTS).
+RESULTS_ROOT = Path(os.environ.get("QDRIFT_RESULTS", ROOT / "results"))
+RESULTS = RESULTS_ROOT / "minitests"
 FIGS = ROOT / "figs"
 
 # Reference palette, light surface.  Categorical slots in fixed order.
@@ -43,7 +46,9 @@ DIVERGING = LinearSegmentedColormap.from_list(
     ["#0d366b", "#2a78d6", "#9ec5f4", NEUTRAL, "#f2a3a2", "#e34948", "#8f1f1e"],
 )
 
-COMP_LABEL = {"none": "no compensation", "obr": "OBR", "drift": "QDrift"}
+# The minitests' "drift" run is the pure asymmetric target (alpha = 1), not QDrift's per-group
+# weights, so it is labelled as the full correction.
+COMP_LABEL = {"none": "no compensation", "obr": "OBR", "drift": r"full correction ($\alpha{=}1$)"}
 COMP_COLOR = {"none": MUTED, "obr": SERIES[0], "drift": SERIES[1]}
 GRID_LABEL = {"midrise": "mid-rise", "midtread": "mid-tread"}
 GRID_COLOR = {"midrise": SERIES[0], "midtread": SERIES[1]}

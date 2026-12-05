@@ -62,6 +62,7 @@ BUILDERS = {
     "delta_vs_obr": grid.delta_vs_obr,
     "deploy": deploy.main,
     "localization": grid.localization,
+    "alpha_depth": grid.alpha_depth,
     "feasible": lambda: feasible.feasible_figure("llama2-7b"),
 }
 

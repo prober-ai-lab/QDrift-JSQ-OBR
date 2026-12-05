@@ -89,22 +89,30 @@ def _bold_if(text: str, bold: bool) -> str:
 
 
 def main_results(runs) -> tuple[str, str]:
-    """OBR (WikiText-2) against QDrift (mixed set), test (val) perplexity, seed 42."""
+    """OBR on its own protocol (WikiText-2), OBR on the mixed set and QDrift (mixed set):
+    test (val) perplexity, seed 42.  QDrift's subscript is its test-PPL change against OBR
+    on the same mixed set (unrounded records); bold marks the lowest test PPL of the row."""
     blocks: dict[str, list[str]] = {}
     for model, bits, pattern in MAIN_SPEC:
         obr, qd = T.head_pair(runs, model, bits, pattern)
+        obr_mix = runs.get((model, bits, pattern, MIX), {}).get("seq")
         pairwise = pattern.startswith("4to8")
-        setting = T.BITS_LABEL[bits] + _nm_label(pattern, " pairwise 4:8", " mixed 4:8")
+        setting = T.BITS_LABEL[bits] + _nm_label(pattern, " pairwise", " mixed 4:8")
         sparsity = "4:8" if pairwise else SPARSITY_DISP[pattern]
-        if obr is None or qd is None:
+        records = [obr, obr_mix, qd]
+        if any(r is None for r in records):
             print(f"  pending main row {model} {bits} {pattern}")
-            cells = [T.ppl_cell(obr), T.ppl_cell(qd)]
+            cells = [T.ppl_cell(r) for r in records]
         else:
-            better = qd["ppl"]["wikitext2"] <= obr["ppl"]["wikitext2"]
-            cells = [_bold_if(T.ppl_cell(obr), not better), T.qdrift_cell(qd, obr, bold=better)]
+            best = min(records, key=lambda r: r["ppl"]["wikitext2"])
+            cells = [_bold_if(T.ppl_cell(obr), obr is best),
+                     _bold_if(T.ppl_cell(obr_mix), obr_mix is best),
+                     T.qdrift_cell(qd, obr_mix, bold=qd is best)]
         blocks.setdefault(model, []).append(" & ".join([MODEL_DISP[model], setting, sparsity, *cells]))
-    header = r"Model & Setting & Sparsity & OBR & QDrift"
-    body = _render("lllcc", header, list(blocks.values()))
+    header = (r" & & & \multicolumn{2}{c}{OBR} & QDrift \\" "\n"
+              r"\cmidrule(lr){4-5}\cmidrule(lr){6-6}" "\n"
+              r"Model & Setting & Sparsity & own protocol & mixed set & mixed set")
+    body = _render("lllccc", header, list(blocks.values()))
     return "main_results", body
 
 
@@ -270,7 +278,7 @@ def compression_time(_runs) -> tuple[str, str]:
 # --------------------------------------------------------------------------- #
 # Dense vs pairwise-4:8 sparse INT4 GEMM on the LLaMA-2-7B linear shapes, from
 # ``python -m benchmark.kernels.checks.w4a4_check --llama2-7b``.
-GEMM_RECORD = T.ROOT / "results" / "benchmarks" / "gemm__llama2-7b.json"
+GEMM_RECORD = T.RESULTS / "benchmarks" / "gemm__llama2-7b.json"
 
 
 def gemm_rows() -> list[dict] | None:
@@ -293,7 +301,7 @@ def gemm_rows() -> list[dict] | None:
 # each format, so it is measured once per model.
 FORMATS = (("fp16", "FP16"), ("w4a16-s50", "W4A16"), ("w4a4-s50", "W4A4KV4"),
            ("w4a4-4to8p", "W4A4KV4 pairwise 4:8"))
-BENCH = T.ROOT / "results" / "benchmarks"
+BENCH = T.RESULTS / "benchmarks"
 # (model, format, batch) that do not fit on the 24 GB card; any other missing record is pending.
 OOM = {("llama2-13b", "fp16", 1), ("llama2-13b", "fp16", 16), ("llama2-13b", "w4a16-s50", 16)}
 
@@ -474,7 +482,7 @@ ZEROSHOT_MAIN = {("W4A4", "s50"), ("W4A4", "4to8p-obs"),
                  ("W2A16", "s50")}
 
 
-FP16_RESULTS = T.ROOT / "results" / "fp16"
+FP16_RESULTS = T.RESULTS / "fp16"
 
 
 def _fp16_zeroshot_row(model: str) -> list[str]:

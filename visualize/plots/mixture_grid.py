@@ -37,7 +37,7 @@ sys.path.insert(0, str(S.ROOT / "visualize" / "tables"))
 import paper_tables as P  # noqa: E402
 import tablekit as T  # noqa: E402
 
-RESULTS_V2 = S.ROOT / "results" / "v2"
+RESULTS_V2 = S.RESULTS_ROOT / "v2"
 
 
 def _alpha_of(name: str) -> float | None:
@@ -130,12 +130,12 @@ def ppl_vs_sparsity(model: str, quant: str) -> None:
         print(f"ppl-vs-sparsity: only {len(rows)} sparsities for {quant}, skipping")
         return
     xs = [r["s"] for r in rows]
-    fig, ax = S.plt.subplots(figsize=(3.6, 2.4))
+    fig, ax = S.plt.subplots(figsize=(3.4, 2.0))
     ax.plot(xs, [r["obr"] for r in rows], color=S.COMP_COLOR["obr"],
             marker="s", label="OBR")
     if all(r["pure"] is not None for r in rows):
         ax.plot(xs, [r["pure"] for r in rows], color=S.MUTED, marker="^",
-                linestyle="--", label=r"pure asymmetric $(1,0)$")
+                linestyle="--", label=r"pure asymmetric ($\alpha{=}1$)")
     if all(r["selected"] is not None for r in rows):  # only once every grid is complete
         ax.plot(xs, [r["selected"] for r in rows], color=S.SERIES[2], marker="D",
                 markersize=3.5, linestyle=":", label="best fixed grid point")
@@ -146,10 +146,21 @@ def ppl_vs_sparsity(model: str, quant: str) -> None:
     if all(r["auto"] is not None for r in rows):
         ax.plot(xs, [r["auto"] for r in rows], color=S.COMP_COLOR["drift"],
                 marker="o", label="QDrift")
+    # The pairwise 4:8 layout (50% density) as hollow markers at s = 0.5.
+    pair = {p["alpha"]: p for p in load_points(model, f"{quant}_4to8p-obs")}
+    pair_auto = _auto_record(model, f"{quant}_4to8p-obs")
+    if 0.0 in pair and pair_auto is not None:
+        for y, color, marker in ((pair[0.0]["test"], S.COMP_COLOR["obr"], "s"),
+                                 (pair_auto["ppl"]["wikitext2"], S.COMP_COLOR["drift"], "o")):
+            ax.plot(0.5, y, marker=marker, markersize=5, markerfacecolor="white",
+                    markeredgecolor=color, linestyle="none", zorder=4)
+        ax.annotate("pairwise 4:8", (0.5, pair[0.0]["test"]), textcoords="offset points",
+                    xytext=(5, 2), fontsize=6, color=S.INK_2)
+        ax.plot([], [], marker="o", markersize=5, markerfacecolor="white",
+                markeredgecolor=S.INK_2, linestyle="none", label="pairwise 4:8 (hollow)")
     ax.set_xlabel("sparsity $s$")
     ax.set_ylabel("WikiText-2 perplexity")
     ax.set_xticks(xs)
-    S.panel_label(ax, f"{_pretty(quant)}, perplexity vs. sparsity")
     ax.legend(loc="upper left")
     S.save(fig, _name(model, "ppl-vs-sparsity", quant))
 
@@ -158,20 +169,26 @@ PROFILE_MODELS = ("llama2-7b",)
 PROFILE_SETTINGS = (
     "w4a16_s50", "w4a16_s70", "w4a4_s50", "w4a4_s60", "w4a4_s70", "w2a16_s50",
 )
-PROFILE_COLOR = {"50": S.SERIES[0], "60": S.SERIES[2], "70": S.SERIES[1]}
-PROFILE_STYLE = {"w4a4": ("-", "o"), "w4a16": ("--", "s"), "w2a16": (":", "^")}
+# Settings get their own palette (blue/orange mean OBR/QDrift everywhere else):
+# colour = quantization setting, line style and marker = sparsity.
+PROFILE_COLOR = {"w4a4": S.SERIES[2], "w4a16": S.SERIES[3], "w2a16": S.SERIES[4]}
+PROFILE_STYLE = {"50": ("-", "o"), "60": ("-.", "s"), "70": ("--", "^")}
 
 
 def alpha_profiles() -> None:
     """Validation perplexity relative to OBR against a constant alpha
     (LLaMA-2-7B, the constant-alpha grid).
 
-    One curve per setting: colour is the sparsity, line style the bit-width.
-    The filled marker is each curve's minimum; the star is QDrift's
-    per-layer mixture, placed at its mean alpha over the layers.
+    One curve per setting: colour is the quantization setting, line style the
+    sparsity.  The filled marker is each curve's minimum.  QDrift has no single alpha,
+    so its validation ratio is a short tick at the right edge.  The shaded band is the
+    layer-local optimal step of Appendix B (held-out, one layer at a time).
     """
+    import paper_numbers as N  # noqa: E402  (tables dir is on sys.path)
+
+    held = [s["held"] for s in N.feasible_summary()]
     fig, axes = S.plt.subplots(
-        1, len(PROFILE_MODELS), figsize=(3.6, 2.6), sharey=True, squeeze=False
+        1, len(PROFILE_MODELS), figsize=(3.4, 2.0), sharey=True, squeeze=False
     )
     handles = {}
     for ax, model in zip(axes[0], PROFILE_MODELS):
@@ -184,8 +201,8 @@ def alpha_profiles() -> None:
             if obr is None or len(line) < 3:
                 continue
             quant, _, sparsity = setting.partition("_s")
-            style, marker = PROFILE_STYLE[quant]
-            color = PROFILE_COLOR[sparsity]
+            style, marker = PROFILE_STYLE[sparsity]
+            color = PROFILE_COLOR[quant]
             alphas = [p["alpha"] for p in line]
             ratios = [p["val"] / obr["val"] for p in line]
             (handle,) = ax.plot(
@@ -196,26 +213,31 @@ def alpha_profiles() -> None:
             ax.plot(alphas[best], ratios[best], color=color, marker=marker,
                     markersize=4.5, linestyle="none")
             auto = _auto_record(model, setting)
-            mean = T.mean_alpha(auto) if auto else None
-            if mean is not None:
-                ax.plot(mean, auto["ppl"]["wikitext2_val"] / obr["val"], color=color,
-                        marker="*", markersize=7, markeredgecolor=S.INK_2,
-                        markeredgewidth=0.4, linestyle="none", zorder=5)
+            if auto is not None:
+                ax.plot([1.07, 1.15], [auto["ppl"]["wikitext2_val"] / obr["val"]] * 2,
+                        color=color, linewidth=1.6, solid_capstyle="butt", clip_on=False)
             handles.setdefault(_pretty(setting), handle)
+        if held:
+            ax.axvspan(min(held), max(held), color=S.NEUTRAL, zorder=0)
+            ax.annotate("layer-local\noptimal step", ((min(held) + max(held)) / 2, 0.97),
+                        xycoords=("data", "axes fraction"), ha="center", va="top",
+                        fontsize=5.5, color=S.INK_2)
+        ax.annotate("QDrift", (1.11, 0.97), xycoords=("data", "axes fraction"),
+                    ha="center", va="top", fontsize=5.5, color=S.INK_2)
+        ax.set_xlim(-0.04, 1.17)
+        ax.set_xticks([0, 0.25, 0.5, 0.75, 1.0])
         ax.axhline(1.0, color=S.INK_2, linewidth=0.8)
         ax.set_yscale("log")
-        ax.set_yticks([0.3, 0.5, 0.7, 1.0, 1.5, 2.0])
+        ax.set_ylim(0.43, 2.0)
+        ax.set_yticks([0.5, 0.7, 1.0, 1.5, 2.0])
         ax.yaxis.set_major_formatter(FormatStrFormatter("%g"))
         ax.yaxis.set_minor_formatter(NullFormatter())
-        ax.set_xlabel(r"asymmetric weight $\alpha$")
-        S.panel_label(ax, MODEL_TITLE[model])
+        ax.set_xlabel(r"global asymmetric weight $\alpha$")
     axes[0][0].set_ylabel("validation PPL / OBR")
-    handles[r"QDrift (mean $\alpha$)"] = S.plt.Line2D(
-        [], [], color=S.MUTED, marker="*", markersize=7, linestyle="none",
-        markeredgecolor=S.INK_2, markeredgewidth=0.4)
     fig.legend(
-        handles.values(), handles.keys(), loc="upper center",
-        bbox_to_anchor=(0.5, -0.04), ncol=2, frameon=False,
+        handles.values(), [k.replace(r"\% sparsity", r"\%") for k in handles.keys()],
+        loc="upper center", bbox_to_anchor=(0.5, -0.07), ncol=3, frameon=False, fontsize=6.5,
+        handlelength=2.2, columnspacing=1.0,
     )
     S.save(fig, "results__mixture_grid__llama2-7b__alpha-profiles")
 
@@ -232,10 +254,11 @@ def _sparsity_tick(pattern: str) -> str:
 
 
 def delta_vs_obr() -> None:
-    """QDrift (mixed set) against OBR (WikiText-2), every main-table row.
+    """QDrift against OBR on the same mixed set, every main-table row.
 
-    One panel per model on a shared log axis of test PPL / OBR; OBR is the line
-    at 1.  The filled circle is QDrift, labelled with its test-perplexity change.
+    One panel per model on a shared log axis of test PPL / OBR (mixed set), so OBR
+    on the mixed set is 1.  The filled circle is QDrift, labelled with its change; the
+    hollow square is OBR under its own WikiText-2 protocol.
     """
     runs = T.load_runs()
     models = list(dict.fromkeys(m for m, _, _ in P.MAIN_SPEC))
@@ -252,10 +275,15 @@ def delta_vs_obr() -> None:
         ):
             ticks.append(_sparsity_tick(pattern))
             groups.setdefault(bits, []).append(x)
-            obr, sel = T.head_pair(runs, model, bits, pattern)
+            own, sel = T.head_pair(runs, model, bits, pattern)
+            obr = runs.get((model, bits, pattern, P.MIX), {}).get("seq")
             if obr is None:
                 continue
             base = obr["ppl"]["wikitext2"]
+            if own is not None:
+                ax.plot(x, own["ppl"]["wikitext2"] / base, marker="s", markersize=4,
+                        linestyle="none", markerfacecolor="white",
+                        markeredgecolor=S.COMP_COLOR["obr"])
             if sel is None:
                 print(f"  pending delta-vs-obr point {model} {bits} {pattern}")
                 continue
@@ -276,7 +304,7 @@ def delta_vs_obr() -> None:
         ax.set_xlim(-0.6, len(ticks) - 0.4)
         ax.tick_params(axis="x", labelsize=6)
         for label, xs in groups.items():
-            ax.annotate(label, ((xs[0] + xs[-1]) / 2, -0.17), xycoords=("data", "axes fraction"),
+            ax.annotate(T.BITS_LABEL[label].replace(" g128", ""), ((xs[0] + xs[-1]) / 2, -0.17), xycoords=("data", "axes fraction"),
                         ha="center", va="top", fontsize=6, color=S.INK_2)
             ax.annotate("", (xs[0] - 0.3, -0.15), (xs[-1] + 0.3, -0.15),
                         xycoords=("data", "axes fraction"),
@@ -288,11 +316,12 @@ def delta_vs_obr() -> None:
     ax.set_yticks([0.3, 0.5, 0.7, 1.0, 1.5, 2.0])
     ax.yaxis.set_major_formatter(FormatStrFormatter("%g"))
     ax.yaxis.set_minor_formatter(NullFormatter())
-    ax.set_ylabel("test PPL / OBR")
+    ax.set_ylabel("test PPL / OBR (mixed set = 1)")
     handles = [
-        S.plt.Line2D([], [], color=S.COMP_COLOR["obr"], label="OBR"),
         S.plt.Line2D([], [], color=S.COMP_COLOR["drift"], marker="o", linestyle="none",
-                     label="QDrift"),
+                     label="QDrift (mixed set)"),
+        S.plt.Line2D([], [], color=S.COMP_COLOR["obr"], marker="s", linestyle="none",
+                     markerfacecolor="white", label="OBR (own WikiText-2 protocol)"),
     ]
     fig.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, -0.06),
                ncol=2, frameon=False)
@@ -307,11 +336,16 @@ LOCALIZATION_ORDER = (
 
 # Axis labels of the localization rows: block ranges and sublayer groups.
 LOCALIZATION_SHORT = {
-    "blocks 0--3": "blocks 0–3", "blocks 0--7": "0–7", "blocks 0--11": "0–11",
+    "blocks 0--3": "0–3", "blocks 0--7": "0–7", "blocks 0--11": "0–11",
     "blocks 0--15": "0–15", "all blocks": "all", "blocks 8--31": "8–31",
     "attention only": "attention", "MLP gate/up-proj only": "gate/up",
     "MLP down-proj only": "down",
 }
+
+
+LOCALIZATION_BLOCKS = {"blocks 0--3", "blocks 0--7", "blocks 0--11", "blocks 0--15",
+                       "all blocks", "blocks 8--31"}
+LOCALIZATION_CLIP = 230.0
 
 
 def localization() -> None:
@@ -327,26 +361,83 @@ def localization() -> None:
     if obr is None or len(labels) < 3:
         print("localization: the localized runs are missing, skipping")
         return
-    deltas = [T.delta_vs_obr(records[label], obr) for label in labels]
-    # Axes width chosen so the tight bounding box, y labels included, is one column (~3.3 in).
-    fig, ax = S.plt.subplots(figsize=(2.75, 2.35))
-    ys = list(range(len(labels)))[::-1]
-    colors = [S.SERIES[0] if d < 0 else WORSE for d in deltas]
-    ax.barh(ys, deltas, color=colors, height=0.62)
-    for y, d in zip(ys, deltas):  # every value right of its bar or of the zero line
-        ax.annotate(rf"${d:+.0f}$\%", (max(d, 0.0), y), textcoords="offset points", xytext=(3, 0),
-                    ha="left", va="center", fontsize=7, color=S.INK_2)
-    ax.axvline(0, color=S.INK_2, linewidth=0.8)
-    ax.set_xscale("symlog", linthresh=50)
-    ax.set_xlim(-60, 2e5)
-    ax.set_xticks([-50, 0, 50, 1000, 10000])
-    ax.set_xticklabels(["$-$50", "0", "50", "10$^3$", "10$^4$"])
-    ax.set_yticks(ys, [LOCALIZATION_SHORT[label] for label in labels])
-    ax.tick_params(axis="y", labelsize=7.5, labelcolor=S.INK_2)
-    ax.grid(axis="y", visible=False)
-    ax.set_ylabel("layers with the pure target")
-    ax.set_xlabel(r"test PPL change vs. OBR (\%)")
+    # Block ranges and layer types are different series: one panel each, on a linear axis.
+    # A run beyond CLIP is clipped at the edge and labelled with its perplexity.
+    panels = [[l for l in labels if l in LOCALIZATION_BLOCKS],
+              [l for l in labels if l not in LOCALIZATION_BLOCKS]]
+    panels = [p for p in panels if p]
+    clip = LOCALIZATION_CLIP
+    fig, axes = S.plt.subplots(
+        len(panels), 1, figsize=(2.75, 2.1), sharex=True, squeeze=False,
+        gridspec_kw={"height_ratios": [len(p) for p in panels], "hspace": 0.12},
+    )
+    for ax, rows, title in zip(axes[:, 0], panels, ("blocks", "layer type")):
+        deltas = [T.delta_vs_obr(records[label], obr) for label in rows]
+        ys = list(range(len(rows)))[::-1]
+        colors = [S.SERIES[0] if d < 0 else WORSE for d in deltas]
+        ax.barh(ys, [min(d, clip) for d in deltas], color=colors, height=0.62)
+        for y, d, label in zip(ys, deltas, rows):
+            if d > clip:
+                ppl = records[label]["ppl"]["wikitext2"]
+                ax.annotate(rf"collapse ({ppl:.0f})" if d > 5000 else rf"${d:+.0f}$\% ({ppl:.0f})",
+                            (clip, y), textcoords="offset points", xytext=(-3, 0),
+                            ha="right", va="center", fontsize=6.5, color="white")
+            else:
+                ax.annotate(rf"${d:+.0f}$\%", (max(d, 0.0), y), textcoords="offset points",
+                            xytext=(3, 0), ha="left", va="center", fontsize=7, color=S.INK_2)
+        ax.axvline(0, color=S.INK_2, linewidth=0.8)
+        ax.set_xlim(-45, clip)
+        ax.set_yticks(ys, [LOCALIZATION_SHORT[label] for label in rows])
+        ax.tick_params(axis="y", labelsize=7.5, labelcolor=S.INK_2)
+        ax.grid(axis="y", visible=False)
+        ax.set_ylabel(title)
+    axes[-1, 0].set_xlabel(r"test PPL change vs. OBR (\%)")
     S.save(fig, "results__mixture_grid__llama2-7b__localization-w4a4-s70")
+
+
+# QDrift's alpha_g against depth: the settings of paper_numbers.ALPHA_PROFILE_SPEC.
+ALPHA_PROFILE_MODELS = tuple(P.MODEL_DISP)
+
+
+def alpha_depth(bits: str = "W4A4", pattern: str = "s70", bins: int = 4) -> None:
+    """alpha_g chosen by QDrift against depth, one panel per layer group: per model, the
+    mean over each quarter of the blocks (line) and every block's value (faint points),
+    on relative depth so that 32- and 40-block models share an axis (mixed calibration,
+    seed 42)."""
+    runs = T.load_runs()
+    profiles = {}
+    for model in ALPHA_PROFILE_MODELS:
+        _, sel = T.head_pair(runs, model, bits, pattern)
+        alphas = T.group_alphas(sel) if sel is not None else None
+        if alphas:
+            profiles[model] = alphas
+    if not profiles:
+        print("alpha_depth: no QDrift run with per-layer weights, skipping")
+        return
+    groups = T.ALPHA_GROUPS
+    fig, axes = S.plt.subplots(1, len(groups), figsize=(6.9, 1.45), sharey=True)
+    centers = [(i + 0.5) / bins for i in range(bins)]
+    for ax, (group, title) in zip(axes, groups):
+        for i, (model, alphas) in enumerate(profiles.items()):
+            n_blocks = 1 + max(b for b, _ in alphas)
+            blocks = sorted(b for b, g in alphas if g == group)
+            depth = [(b + 0.5) / n_blocks for b in blocks]
+            values = [alphas[(b, group)] for b in blocks]
+            ax.scatter(depth, values, s=3, color=S.SERIES[i], alpha=0.25, linewidths=0)
+            means = []
+            for k in range(bins):
+                part = [v for d, v in zip(depth, values) if k / bins <= d < (k + 1) / bins]
+                means.append(sum(part) / len(part) if part else float("nan"))
+            ax.plot(centers, means, color=S.SERIES[i], marker="o", markersize=3, linewidth=1.2,
+                    label=P.MODEL_DISP[model])
+        ax.set_xlim(0, 1)
+        ax.set_ylim(-0.03, 1.03)
+        ax.set_xticks([0, 0.5, 1])
+        ax.set_xlabel("relative depth")
+        S.panel_label(ax, title)
+    axes[0].set_ylabel(r"$\alpha_g$")
+    axes[-1].legend(loc="upper right", fontsize=6.5, frameon=False)
+    S.save(fig, f"results__mixture_grid__all__alpha-vs-depth-{bits.lower()}-{pattern}")
 
 
 def _pretty(setting: str) -> str:
