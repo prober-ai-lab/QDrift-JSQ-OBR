@@ -243,7 +243,7 @@ def mask_selection(runs) -> tuple[str, str]:
 COMPRESS_SPEC = [
     (model, bits, pattern)
     for model in ("llama2-7b", "llama3.1-8b", "llama2-13b")
-    for bits, pattern in (("W4A4", "s70"), ("W4A4", "4to8p-obs"), ("W2A16", "s50"))
+    for bits, pattern in (("W4A4", "s70"),)
 ]
 
 
