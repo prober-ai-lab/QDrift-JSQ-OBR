@@ -10,11 +10,12 @@ can be rebuilt with one command (the table counterpart is
     python visualize/plots/paper_figures.py           # build all
     python visualize/plots/paper_figures.py --only drift
 
-Figure -> paper:
-    regime (Fig. 1) · pipeline (Fig. 2) · drift (Figs. 3-4)
-    · ppl_vs_sparsity (Fig. 7) · alpha_profiles (Sec. 5.3) · delta_vs_obr (Sec. 5.2)
-    · localization (Sec. 3.3) · pairwise (Sec. 4.4) · feasible (App. B)
-    · deploy (deployment formats)
+Figure -> paper (2026-12-05):
+    teaser (Fig. 1) · pipeline (Fig. 2) · correction_map (Fig. 3: localization + alpha_g)
+    · drift (App. A: drift-and-error-split, cancellable-and-heldout) · feasible (App. C)
+    · pairwise (App. E) · alpha_profiles (App. H) · quality_at_cost (App. K).
+    Built but not in the paper: regime, deploy, delta_vs_obr, localization, alpha_depth,
+    ppl_vs_sparsity (their content is in the figures above or in tables).
 """
 
 from __future__ import annotations
@@ -61,8 +62,11 @@ BUILDERS = {
     "alpha_profiles": grid.alpha_profiles,
     "delta_vs_obr": grid.delta_vs_obr,
     "deploy": deploy.main,
+    "quality_at_cost": deploy.quality_at_cost,
     "localization": grid.localization,
     "alpha_depth": grid.alpha_depth,
+    "correction_map": grid.correction_map,
+    "teaser": grid.teaser,
     "feasible": lambda: feasible.feasible_figure("llama2-7b"),
 }
 

@@ -196,21 +196,113 @@ def heldout_figure(rows: list[dict], model: str) -> None:
     S.save(fig, S.figure_name(STEM, model, "heldout-gap-vs-depth"))
 
 
+# Blue and orange mean OBR and the full correction in panel (a), so the parts use other slots.
+SPLIT_PARTS = (
+    ("inherited", r"inherited $\|W\Delta x\|^2$", "#6250d6", "-"),
+    ("injected", r"injected $\|\Delta W\hat x\|^2$", S.SERIES[2], "-"),
+    ("total", r"total $\|\hat W\hat x-Wx\|^2$", S.INK, "--"),
+)
+
+
+def drift_split_figure(rows: list[dict], model: str) -> None:
+    """One text-width row: (a) the relative input drift per compensation mode, then the
+    error split of Eq. split for each mode on a shared axis (replaces the separate
+    input-drift and error-split figures)."""
+    comps = comps_of(rows)
+    fig, axes = S.plt.subplots(1, 1 + len(comps), figsize=(6.9, 1.75),
+                               gridspec_kw={"wspace": 0.42})
+    ax = axes[0]
+    for comp in comps:
+        blocks, drift = per_block(rows, comp, "drift", types={"q"})
+        ax.plot(blocks, drift, color=S.COMP_COLOR[comp], marker="o", markersize=2,
+                linewidth=1.3, label=S.COMP_LABEL[comp])
+    ax.set_yscale("log")
+    ax.set_ylabel(r"$\|\Delta\|_F/\|X\|_F$")
+    S.panel_label(ax, "(a) block-input drift")
+    ax.legend(loc="lower right", fontsize=6, handlelength=1.4, borderaxespad=0.2)
+    split_axes = axes[1:]
+    for ax in split_axes[1:]:
+        ax.sharey(split_axes[0])
+        ax.tick_params(axis="y", labelleft=False)
+    for letter, ax, comp in zip("bcdefg", split_axes, comps):
+        for key, label, color, style in SPLIT_PARTS:
+            blocks, values = per_block(rows, comp, key)
+            ax.plot(blocks, values, color=color, linestyle=style, linewidth=1.3, label=label)
+        ax.set_yscale("log")
+        short = S.COMP_LABEL[comp].replace(" correction", "")
+        S.panel_label(ax, f"({letter}) {short}")
+    split_axes[0].set_ylabel(r"error / $\|Wx\|^2$")
+    ymin, ymax = split_axes[0].get_ylim()
+    split_axes[0].set_ylim(ymin, ymax * 2)
+    for ax in axes:
+        ax.set_xlabel("block")
+        ax.xaxis.set_major_locator(MaxNLocator(integer=True, nbins=5))
+    handles, labels = split_axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="upper center", ncol=3, frameon=False, fontsize=6.5,
+               bbox_to_anchor=(0.62, -0.1), handlelength=2.0, columnspacing=1.2)
+    S.save(fig, S.figure_name(STEM, model, "drift-and-error-split"))
+
+
+def transfer_figure(rows: list[dict], model: str) -> None:
+    """One text-width row: (a) the linearly cancellable share of the inherited error per
+    layer type on the OBR prefix, (b) that share and (c) the share of the summed error each
+    compensation removes, both on calibration (solid) and held-out (dashed) tokens
+    (replaces the separate cancellable and held-out figures, whose calibration curves
+    repeated each other)."""
+    comps = [c for c in comps_of(rows) if c != "none"]
+    source = "obr" if "obr" in comps else comps[0]
+    types = [t for t in S.TYPE_ORDER if any(r["type"] == t for r in rows)]
+    palette = S.SERIES + ("#6250d6",)
+    fig, axes = S.plt.subplots(1, 3, figsize=(6.9, 1.85), gridspec_kw={"wspace": 0.3})
+    for color, layer_type in zip(palette, types):
+        blocks, values = per_block(rows, source, "cancel", types={layer_type})
+        axes[0].plot(blocks, [100 * v for v in values], color=color, linewidth=1.1,
+                     label=layer_type)
+    axes[0].set_ylabel(r"share of $\|W\Delta x\|^2$ (\%)")
+    S.panel_label(axes[0], f"(a) cancellable, by layer ({S.COMP_LABEL[source]})")
+    axes[0].legend(loc="lower left", ncol=4, fontsize=5.8, handlelength=1.0,
+                   columnspacing=0.6, handletextpad=0.3, borderaxespad=0.2)
+    splits = (("", "-", "calibration"), ("held_", "--", "held-out"))
+    for comp in comps:
+        for prefix, style, _ in splits:
+            cancel = defaultdict(list)
+            for r in rows:
+                value = r[f"{prefix}cancel"]
+                if r["comp"] == comp and not math.isnan(value):
+                    cancel[r["block"]].append(value)
+            blocks = sorted(cancel)
+            axes[1].plot(blocks, [100 * np.mean(cancel[b]) for b in blocks],
+                         color=S.COMP_COLOR[comp], linestyle=style, linewidth=1.3)
+            axes[2].plot(*_removed(rows, comp, prefix), color=S.COMP_COLOR[comp],
+                         linestyle=style, linewidth=1.3)
+    axes[1].set_ylabel(r"share of $\|W\Delta x\|^2$ (\%)")
+    S.panel_label(axes[1], "(b) cancellable, own prefix")
+    axes[2].axhline(0, color=S.AXIS, linewidth=0.8)
+    axes[2].set_ylabel(r"removed share (\%)")
+    S.panel_label(axes[2], r"(c) $1-\mathrm{total}/(\mathrm{inj.}+\mathrm{inh.})$")
+    for ax in axes:
+        ax.set_xlabel("block")
+        ax.xaxis.set_major_locator(MaxNLocator(integer=True, nbins=5))
+        ax.set_ylim(bottom=min(0, ax.get_ylim()[0]))
+    handles = [S.plt.Line2D([], [], color=S.COMP_COLOR[c], label=S.COMP_LABEL[c]) for c in comps]
+    handles += [S.plt.Line2D([], [], color=S.INK_2, linestyle=style, label=split)
+                for _, style, split in splits]
+    fig.legend(handles=handles, loc="upper center", ncol=len(handles), frameon=False,
+               fontsize=6.5, bbox_to_anchor=(0.66, -0.1), handlelength=2.0, columnspacing=1.2)
+    S.save(fig, S.figure_name(STEM, model, "cancellable-and-heldout"))
+
+
 def main() -> None:
-    """Render every figure of this minitest."""
+    """Render the paper's two figures of this minitest (the four single-purpose figures
+    are kept as functions for reference)."""
     args = S.arguments(__doc__.split("\n\n")[0])
     S.setup()
     if not args.inputs and args.model == "llama2-7b":
         args.inputs = [str(PAPER_INPUT)]
     payloads = S.load(STEM, args)
     rows = S.table(payloads, "rows", KEYS)
-    nll: dict = {}
-    for payload in payloads:
-        nll.update({k: v for k, v in payload.get("nll", {}).items() if v is not None})
-    drift_figure(rows, nll, args.model)
-    split_figure(rows, args.model)
-    cancel_figure(rows, args.model)
-    heldout_figure(rows, args.model)
+    drift_split_figure(rows, args.model)
+    transfer_figure(rows, args.model)
 
 
 if __name__ == "__main__":

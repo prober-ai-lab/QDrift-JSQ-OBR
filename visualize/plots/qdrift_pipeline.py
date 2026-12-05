@@ -119,7 +119,7 @@ def network(ax) -> None:
     text(ax, xr, y_cq + h / 2 - 1.8, r"$\Delta$ is never compensated", size=7,
          ha="left", color=DRIFT)
     text(ax, (edges[0][0] + edges[3][1]) / 2, y_cq - 2.4,
-         r"already compressed: $\Delta$ grows with depth (Fig.~3)", size=7, color=S.INK_2)
+         r"already compressed: $\Delta$ grows with depth", size=7, color=S.INK_2)
     text(ax, (edges[5][0] + edges[6][1]) / 2, y_cq - 2.4, r"not yet compressed", size=7,
          color=S.INK_2)
 

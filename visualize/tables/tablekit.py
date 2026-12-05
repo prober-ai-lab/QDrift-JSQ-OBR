@@ -160,7 +160,7 @@ def mean_alpha(record: dict) -> float | None:
 
 
 # Layer groups that share an input, and so one alpha_g (``--mix-rule auto``).
-ALPHA_GROUPS = (("qkv", "q/k/v"), ("o", "attn. output"), ("gateup", "gate/up"), ("down", "down"))
+ALPHA_GROUPS = (("qkv", "q/k/v"), ("o", "attn. out"), ("gateup", "gate/up"), ("down", "down"))
 _PROJ_GROUP = {"q_proj": "qkv", "k_proj": "qkv", "v_proj": "qkv", "o_proj": "o",
                "gate_proj": "gateup", "up_proj": "gateup", "down_proj": "down"}
 _LAYER_RE = re.compile(r"layers\.(?P<block>\d+)\..*\.(?P<proj>\w+_proj)$")

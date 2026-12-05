@@ -24,6 +24,7 @@ Keys are ``/``-separated; ``<m>`` is a model id (``llama2-7b``, ``llama3.1-8b``,
     mean-alpha-{min,max}, grid-alpha-{min,max}        ranges over the main rows / the 7B grid
     <m>/<s>/alpha/<g>/{early,late}                    mean alpha_g of group <g> (qkv, o, gateup, down)
                                                       over the first / second half of the blocks
+    <m>/<s>/alpha/{clip0,clip1}                       % of group weights clipped to 0 / to 1
     llama2-7b/<s>/{grid,grid-val,grid-delta,grid-alpha,grid-runs}
                                                       best fixed grid point (validation-selected)
     llama2-7b/<s>/grid-share                          (OBR - QDrift) / (OBR - grid), % of test PPL
@@ -231,6 +232,12 @@ def alpha_profile_numbers(n: Numbers, runs) -> None:
         base = f"{model}/{setting_id(bits, pattern)}/alpha"
         _, sel = T.head_pair(runs, model, bits, pattern)
         alphas = T.group_alphas(sel) if sel is not None else None
+        if alphas is None:
+            n.pending(base, "clip0", "clip1")
+        else:
+            values = list(alphas.values())
+            n[f"{base}/clip0"] = f"{100 * sum(v <= 0.0 for v in values) / len(values):.0f}"
+            n[f"{base}/clip1"] = f"{100 * sum(v >= 1.0 for v in values) / len(values):.0f}"
         for group, _ in T.ALPHA_GROUPS:
             if alphas is None:
                 n.pending(f"{base}/{group}", "early", "late")
