@@ -49,8 +49,8 @@ def per_block(rows: list[dict], num: str, den: str) -> tuple[list, list]:
 
 def selected_alpha(model: str, pattern: str) -> float | None:
     """The validation-selected alpha of the W4A4KV4 main-table row."""
-    tags = T.load_runs().get((model, "W4A4", pattern, P.CALIB))
-    if not tags:
+    tags = T.load_runs().get((model, "W4A4", pattern, P.MIX))
+    if not tags or not P._grid_complete(tags):
         return None
     _, _, sel = T.select(tags)
     return T.alpha_of(sel["calibration"]) or 0.0

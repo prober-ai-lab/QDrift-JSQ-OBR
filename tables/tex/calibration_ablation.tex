@@ -1,0 +1,17 @@
+\begin{tabular}{lcccccccc}
+\toprule
+ & \multicolumn{4}{c}{OBR} & \multicolumn{4}{c}{QDrift} \\
+\cmidrule(lr){2-5}\cmidrule(lr){6-9}
+ & \multicolumn{2}{c}{WikiText-2} & \multicolumn{2}{c}{mixed} & \multicolumn{2}{c}{WikiText-2} & \multicolumn{2}{c}{mixed} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}\cmidrule(lr){8-9}
+Setting & PPL & zs & PPL & zs & PPL & zs & PPL & zs \\
+\midrule
+W4A4KV4 50\% & 7.74 & 59.9 & 7.88 & 61.4 & 7.27 & 58.7 & 7.45 & 60.3 \\
+W4A4KV4 60\% & 11.95 & 47.2 & 12.61 & 51.1 & 9.64 & 44.5 & 10.22 & 47.6 \\
+W4A4KV4 70\% & 35.18 & 33.2 & 34.59 & 33.2 & 19.97 & 33.0 & 21.32 & 34.9 \\
+W4A4KV4 pairwise 4:8 & 18.63 & 36.6 & 20.73 & 39.3 & 13.60 & 36.7 & 15.50 & 38.7 \\
+W4A16 50\% & 6.68 & 64.5 & 6.77 & 65.0 & 6.48 & 63.5 & 6.58 & 63.7 \\
+W4A16 70\% & 26.59 & 34.5 & 26.42 & 36.4 & 15.66 & 35.2 & 16.87 & 37.5 \\
+W2A16 g128 50\% & 30.55 & 36.9 & 18.55 & 42.3 & 8.54 & 51.1 & 8.89 & 52.6 \\
+\bottomrule
+\end{tabular}

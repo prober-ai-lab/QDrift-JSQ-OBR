@@ -19,9 +19,13 @@ Name -> paper table:
     main_results · grid_vs_prec · seed_robustness · alpha_sweep · mask_selection
     · gemm_efficiency · deploy_efficiency · compression_time · asymmetric_overfit
     · localization · zeroshot · zeroshot_full · mask_sources
-    · quant_backends_s50 · quant_backends_s70
+    · quant_backends_s70 · calibration_ablation
 
-A QDrift result that has not been measured yet is printed as ``--`` (``T.PENDING``).
+Every comparison against OBR in the main tables pairs OBR on its own WikiText-2 protocol
+(``T.OBR_CALIB``) with QDrift on MGAA's mixed set (``T.QD_CALIB``); the objective
+ablations (grid, sweep, localization, mask sources, backends) stay on the mixed set, and
+``calibration_ablation`` crosses the two.  A result that has not been measured yet is
+printed as ``???`` (``T.PENDING``).
 """
 
 from __future__ import annotations
@@ -33,8 +37,11 @@ import tablekit as T
 
 MODEL_DISP = {"llama2-7b": "LLaMA-2-7B", "llama3.1-8b": "LLaMA-3.1-8B", "llama2-13b": "LLaMA-2-13B"}
 SPARSITY_DISP = {"s50": r"50\%", "s60": r"60\%", "s70": r"70\%"}
-# The paper's calibration: 128 x 1024 tokens of MGAA's WikiText-2 + Alpaca set (run names c128x1024wa).
-CALIB = "128x1024wa"
+# QDrift's calibration and that of every objective ablation (``T.QD_CALIB``); the headline
+# OBR rows use OBR's own WikiText-2 protocol (``T.OBR_CALIB``, via ``T.head_pair``).
+MIX = T.QD_CALIB
+# The constant-alpha grid: OBR (0), the planned interior points and the pure target (1).
+GRID_ALPHAS = (0.0, 0.1, 0.2, 0.25, 0.3, 0.4, 0.5, 0.75, 1.0)
 
 
 def _sel_label(obr: dict, selected: dict) -> str:
@@ -82,32 +89,20 @@ def _bold_if(text: str, bold: bool) -> str:
 
 
 def main_results(runs) -> tuple[str, str]:
+    """OBR (WikiText-2) against QDrift (mixed set), test (val) perplexity, seed 42."""
     blocks: dict[str, list[str]] = {}
     for model, bits, pattern in MAIN_SPEC:
-        tags = runs.get((model, bits, pattern, CALIB))
-        if not tags:
-            print(f"  skip main row {model} {bits} {pattern}: no data")
-            continue
-        obr, _, _ = T.select(tags)
-        qd = T.qdrift_of(tags)
-        if obr is None:
-            print(f"  skip main row {model} {bits} {pattern}: no OBR run")
-            continue
+        obr, qd = T.head_pair(runs, model, bits, pattern)
         pairwise = pattern.startswith("4to8")
         setting = T.BITS_LABEL[bits] + _nm_label(pattern, " pairwise 4:8", " mixed 4:8")
         sparsity = "4:8" if pairwise else SPARSITY_DISP[pattern]
-        if qd is None:
-            print(f"  pending main row {model} {bits} {pattern}: no QDrift perplexity")
-            blocks.setdefault(model, []).append(" & ".join([
-                MODEL_DISP[model], setting, sparsity, T.ppl_cell(obr), T.PENDING]))
-            continue
-        better = "qd" if qd["ppl"]["wikitext2"] <= obr["ppl"]["wikitext2"] else "obr"
-        row = " & ".join([
-            MODEL_DISP[model], setting, sparsity,
-            _bold_if(T.ppl_cell(obr), better == "obr"),
-            T.qdrift_cell(qd, obr, bold=better == "qd"),
-        ])
-        blocks.setdefault(model, []).append(row)
+        if obr is None or qd is None:
+            print(f"  pending main row {model} {bits} {pattern}")
+            cells = [T.ppl_cell(obr), T.ppl_cell(qd)]
+        else:
+            better = qd["ppl"]["wikitext2"] <= obr["ppl"]["wikitext2"]
+            cells = [_bold_if(T.ppl_cell(obr), not better), T.qdrift_cell(qd, obr, bold=better)]
+        blocks.setdefault(model, []).append(" & ".join([MODEL_DISP[model], setting, sparsity, *cells]))
     header = r"Model & Setting & Sparsity & OBR & QDrift"
     body = _render("lllcc", header, list(blocks.values()))
     return "main_results", body
@@ -119,33 +114,39 @@ def main_results(runs) -> tuple[str, str]:
 GRID_SPEC = [(m, b, p) for m, b, p in MAIN_SPEC if m == "llama2-7b"]
 
 
+def _grid_complete(tags: dict[str, dict]) -> bool:
+    """Every planned constant-alpha point has a seed-42 result."""
+    have = {T.alpha_of(t) for t in tags if "@" not in t}
+    return set(GRID_ALPHAS) <= have
+
+
 def grid_vs_prec(runs) -> tuple[str, str]:
-    """LLaMA-2-7B: the grid search against QDrift (``auto``).
+    """LLaMA-2-7B on the mixed set: the grid search against QDrift (``auto``).
     The grid point is chosen on validation PPL among the grid's runs; ``auto``
     needs one compression.  The better of the two is bold, both carry their
-    change against OBR."""
+    change against OBR on the same calibration.  The grid is ``???`` until all of
+    its points are in."""
     rows = []
     for model, bits, pattern in GRID_SPEC:
-        tags = runs.get((model, bits, pattern, CALIB))
-        if not tags:
-            continue
+        tags = runs.get((model, bits, pattern, MIX), {})
         obr, _, sel = T.select(tags)
         qd = T.qdrift_of(tags)
-        if obr is None or sel is None:
-            print(f"  skip grid row {bits} {pattern}: no OBR/grid pair")
-            continue
-        if qd is None:
-            print(f"  pending grid row {bits} {pattern}: no QDrift perplexity")
-        best = None if qd is None else min((sel, qd), key=lambda r: r["ppl"]["wikitext2"])
+        if not _grid_complete(tags):
+            sel = None
+        if obr is None or sel is None or qd is None:
+            print(f"  pending grid row {bits} {pattern}")
+        best = None if sel is None or qd is None else min((sel, qd), key=lambda r: r["ppl"]["wikitext2"])
 
         def cell(record):
+            if record is None or obr is None:
+                return T.ppl_cell(record)
             text = r"%s$_{(%+.1f\%%)}$" % (T.ppl_cell(record), T.delta_vs_obr(record, obr))
             return r"\textbf{%s}" % text if record is best else text
 
         rows.append(" & ".join([
-            _setting_label(bits, pattern), T.ppl_cell(obr),
-            cell(sel), _sel_label(obr, sel), str(T.grid_size(tags)),
-            T.PENDING if qd is None else cell(qd), "1",
+            _setting_label(bits, pattern), T.ppl_cell(obr), cell(sel),
+            T.PENDING if sel is None or obr is None else _sel_label(obr, sel),
+            str(len(GRID_ALPHAS)), cell(qd), "1",
         ]))
     header = (r"Setting & OBR & grid search & $\alpha$ & runs "
               r"& QDrift & runs")
@@ -155,91 +156,82 @@ def grid_vs_prec(runs) -> tuple[str, str]:
 # --------------------------------------------------------------------------- #
 # Table 3b -- seed robustness
 # --------------------------------------------------------------------------- #
-SEED_SPEC = [
-    ("llama2-7b", "W2A16", "s50"), ("llama2-7b", "W4A4", "s70"),
-    ("llama3.1-8b", "W2A16", "s50"), ("llama3.1-8b", "W4A4", "s70"),
-]
+SEED_SPEC = [("llama2-7b", "W4A4", "s50")]
+
+
+def seed_values(runs, model: str, bits: str, pattern: str, side: str, metric: str) -> list[float]:
+    """Seed-study values of one side of the comparison (``obr`` on OBR's calibration,
+    ``qd`` on the mixed set): test PPL (``ppl``) or six-task zero-shot average (``zs``)."""
+    calib, tag = (T.OBR_CALIB, "seq") if side == "obr" else (MIX, T.AUTO_TAG)
+    out = []
+    for name, record in runs.get((model, bits, pattern, calib), {}).items():
+        if name == tag or name.startswith(f"{tag}@"):
+            if metric == "ppl":
+                out.append(record["ppl"]["wikitext2"])
+            elif record.get("zeroshot"):
+                out.append(float(record["zeroshot"]["avg"]))
+    return sorted(out)
 
 
 def seed_robustness(runs) -> tuple[str, str]:
+    """Calibration seeds 0, 1 and 42: mean and SD of test PPL and of the zero-shot
+    average, OBR (WikiText-2) against QDrift (mixed set)."""
     rows = []
     for model, bits, pattern in SEED_SPEC:
-        tags = runs.get((model, bits, pattern, CALIB))
-        if not tags:
-            print(f"  skip seed row {model} {bits} {pattern}: no data")
-            continue
-        obr_seeds = T.seeds_of(tags, "seq") or T.seeds_of(tags, "qdrift-a0")
-        sel_seeds = T.seeds_of(tags, T.AUTO_TAG)
-        if len(obr_seeds) != len(T.SEEDS):
-            print(f"  skip seed row {model} {bits} {pattern}: OBR seeds missing")
-            continue
-        om, osd = T.mean_sd(obr_seeds)
-        setting = f"{T.BITS_LABEL[bits]} {SPARSITY_DISP[pattern]}"
-        if len(sel_seeds) != len(T.SEEDS):
-            print(f"  pending seed row {model} {bits} {pattern}: {len(sel_seeds)} QDrift seeds")
-            rows.append(" & ".join([MODEL_DISP[model], setting, f"${om:.2f}\\pm{osd:.2f}$",
-                                    T.PENDING, T.PENDING]))
-            continue
-        sm, ssd = T.mean_sd(sel_seeds)
-        obr_text, qd_text = f"{om:.2f}\\pm{osd:.2f}", f"{sm:.2f}\\pm{ssd:.2f}"
-        if sm <= om:
-            qd_text = f"\\mathbf{{{qd_text}}}"
-        else:
-            obr_text = f"\\mathbf{{{obr_text}}}"
-        rows.append(" & ".join([
-            MODEL_DISP[model], setting, f"${obr_text}$", f"${qd_text}$",
-            f"${100 * (sm - om) / om:+.1f}\\%$",
-        ]))
-    header = r"Model & Setting & OBR & QDrift & vs OBR"
-    body = _render("ll" + "c" * 3, header, [rows])
-    return "seed_robustness", body
+        cells = []
+        for metric, better in (("ppl", min), ("zs", max)):
+            obr = seed_values(runs, model, bits, pattern, "obr", metric)
+            qd = seed_values(runs, model, bits, pattern, "qd", metric)
+            texts = []
+            for values in (obr, qd):
+                if len(values) != len(T.SEEDS):
+                    texts.append(None)
+                    continue
+                m, sd = T.mean_sd(values)
+                texts.append((m, f"{m:.2f}\\pm{sd:.2f}" if metric == "ppl" else f"{m:.1f}\\pm{sd:.1f}"))
+            if None in texts:
+                print(f"  pending seed {metric} {model} {bits} {pattern}")
+                cells += [f"${t[1]}$" if t else T.PENDING for t in texts]
+                continue
+            win = better(range(2), key=lambda i: texts[i][0])
+            cells += [f"$\\mathbf{{{t[1]}}}$" if i == win else f"${t[1]}$" for i, t in enumerate(texts)]
+        rows.append(" & ".join([MODEL_DISP[model], _setting_label(bits, pattern), *cells]))
+    header = (r" & & \multicolumn{2}{c}{WikiText-2 test PPL} & \multicolumn{2}{c}{Zero-shot avg.} \\" + "\n"
+              + r"\cmidrule(lr){3-4}\cmidrule(lr){5-6}" + "\n"
+              + r"Model & Setting & OBR & QDrift & OBR & QDrift")
+    return "seed_robustness", _render("llcccc", header, [rows])
 
 
 # --------------------------------------------------------------------------- #
 # Table 4 -- alpha sweep (7B W4A4 s70)
 # --------------------------------------------------------------------------- #
 def alpha_sweep(runs) -> tuple[str, str]:
-    tags = runs.get(("llama2-7b", "W4A4", "s70", CALIB))
-    if not tags:
-        raise SystemExit("alpha_sweep: no 7B W4A4 s70 data")
-    line = []
-    for tag, record in tags.items():
-        if "@" in tag:
-            continue
-        alpha = T.alpha_of(tag)
-        if alpha is not None:
-            line.append((alpha, record))
-    line.sort(key=lambda p: p[0])
-    best = min(line, key=lambda p: T._val(p[1]))
+    """7B W4A4KV4 70 % on the mixed set: every planned constant alpha, and QDrift."""
+    tags = runs.get(("llama2-7b", "W4A4", "s70", MIX), {})
+    line = {T.alpha_of(t): r for t, r in tags.items() if "@" not in t and T.alpha_of(t) is not None}
+    best = min(line.values(), key=T._val) if _grid_complete(tags) else None
     rows = []
-    for alpha, record in line:
+    for alpha in GRID_ALPHAS:
         label = r"$0$ OBR" if alpha == 0 else f"${alpha:g}$"
+        record = line.get(alpha)
         cell = T.ppl_cell(record)
-        rows.append(f"{label} & " + (f"\\textbf{{{cell}}}" if record is best[1] else cell))
-    blocks = [rows]
-    qd = T.qdrift_of(tags)
-    if qd is not None:
-        blocks.append([f"QDrift & {T.ppl_cell(qd)}"])
+        rows.append(f"{label} & " + (f"\\textbf{{{cell}}}" if record is not None and record is best else cell))
     header = r"$\alpha$ & WikiText-2 test (val)"
-    return "alpha_sweep", _render("lc", header, blocks)
+    return "alpha_sweep", _render("lc", header, [rows, [f"QDrift & {T.ppl_cell(T.qdrift_of(tags))}"]])
 
 
 # --------------------------------------------------------------------------- #
 # Table 5 -- mask selection (7B pairwise 4:8)
 # --------------------------------------------------------------------------- #
 def mask_selection(runs) -> tuple[str, str]:
-    score = runs.get(("llama2-7b", "W4A4", "4to8p", CALIB), {})
-    obs = runs.get(("llama2-7b", "W4A4", "4to8p-obs", CALIB), {})
-    if not score or not obs:
-        raise SystemExit("mask_selection: need both 4to8p (score) and 4to8p-obs grids")
-    obr_obs, _, _ = T.select(obs)
+    """7B pairwise 4:8 on the mixed set: SparseGPT's pair score against the exact mask."""
+    score = runs.get(("llama2-7b", "W4A4", "4to8p", MIX), {})
+    obs = runs.get(("llama2-7b", "W4A4", "4to8p-obs", MIX), {})
     qd = T.qdrift_of(obs)
-    if qd is None:
-        raise SystemExit("mask_selection: no QDrift run on the exact mask")
     rows = [
         "OBR & SparseGPT pair score & " + T.ppl_cell(score.get("seq")),
-        "OBR & Exact block-sequential & " + T.ppl_cell(obr_obs),
-        "QDrift & Exact block-sequential & " + f"\\textbf{{{T.ppl_cell(qd)}}}",
+        "OBR & Exact block-sequential & " + T.ppl_cell(obs.get("seq")),
+        "QDrift & Exact block-sequential & " + (T.PENDING if qd is None else f"\\textbf{{{T.ppl_cell(qd)}}}"),
     ]
     header = r"Compensation & Mask & WikiText-2 test (val)"
     return "mask_selection", _render("llc", header, [rows])
@@ -385,36 +377,32 @@ def gemm_efficiency(_runs) -> tuple[str, str]:
     return "gemm_efficiency", body
 
 
-OVERFIT_SPEC = [
+OVERFIT_SPEC = [s for s in MAIN_SPEC if s[0] == "llama2-7b"] + [
     (model, bits, pattern)
-    for model in ("llama2-7b", "llama3.1-8b", "llama2-13b")
-    for bits, pattern in (("W4A4", "s50"), ("W4A4", "s60"), ("W4A4", "s70"),
-                          ("W4A16", "s70"), ("W2A16", "s50"))
+    for model in ("llama3.1-8b", "llama2-13b")
+    for bits, pattern in (("W4A4", "s70"), ("W2A16", "s50"))
 ]
 
 
 def asymmetric_overfit(runs) -> tuple[str, str]:
-    """Table 1 -- OBR vs the pure asymmetric target (1, 0) on the main calibration."""
+    """Table 1 -- OBR against the pure asymmetric target (alpha = 1), both on the mixed set."""
     blocks: list[list[str]] = []
     for model, bits, pattern in OVERFIT_SPEC:
-        tags = runs.get((model, bits, pattern, CALIB))
-        if not tags:
-            print(f"  skip overfit row {model} {bits} {pattern}: no data")
-            continue
-        obr, pure, _ = T.select(tags)
-        if obr is None or pure is None:
-            continue
+        tags = runs.get((model, bits, pattern, MIX), {})
+        obr, pure = tags.get("seq"), tags.get("qdrift")
         if not blocks or blocks[-1][0].split(" & ")[0] != MODEL_DISP[model]:
             blocks.append([])
+        delta = T.PENDING if obr is None or pure is None else f"${T.delta_vs_obr(pure, obr):+.1f}\\%$"
         blocks[-1].append(" & ".join([
-            MODEL_DISP[model], T.BITS_LABEL[bits], SPARSITY_DISP[pattern],
-            T.ppl_cell(obr), T.ppl_cell(pure), f"${T.delta_vs_obr(pure, obr):+.1f}\\%$",
+            MODEL_DISP[model], T.BITS_LABEL[bits] + _nm_label(pattern, " pairwise", " mixed"),
+            "4:8" if pattern.startswith("4to8") else SPARSITY_DISP[pattern],
+            T.ppl_cell(obr), T.ppl_cell(pure), delta,
         ]))
-    header = r"Model & Setting & Sparsity & OBR & Asymmetric $(1,0)$ & vs OBR"
+    header = r"Model & Setting & Sparsity & OBR & Asymmetric ($\alpha{=}1$) & vs OBR"
     return "asymmetric_overfit", _render("lllccc", header, blocks)
 
 
-LOCALIZATION_BASE = f"llama2-7b_obr_w4a4_s70_c{CALIB}"
+LOCALIZATION_BASE = f"llama2-7b_obr_w4a4_s70_c{MIX}"
 LOCALIZATION_ROWS = [
     ("none (OBR)", "seq"), ("blocks 0--3", "qdrift-L0-3"), ("blocks 0--7", "qdrift-L0-7"),
     ("blocks 0--11", "qdrift-L0-11"), ("blocks 0--15", "qdrift-L0-15"),
@@ -424,27 +412,30 @@ LOCALIZATION_ROWS = [
 ]
 
 
-def localization(_runs) -> tuple[str, str]:
-    """Table 2 -- the pure asymmetric target (1, 0) on a subset of layers only,
-    OBR elsewhere (7B W4A4KV4 s70, the paper's calibration).  The localized runs are read by
-    name; they are off the selection grid, so ``load_runs`` drops them."""
+def localization_records() -> dict[str, dict | None]:
+    """Row label -> record (with a WikiText-2 perplexity) or ``None``.  The localized runs
+    are read by name; they are off the selection grid, so ``load_runs`` drops them."""
     records = {}
     for label, tag in LOCALIZATION_ROWS:
         path = T.RESULTS_V2 / f"{LOCALIZATION_BASE}_{tag}_seed42.json"
         record = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
-        if record is None or "wikitext2" not in (record.get("ppl") or {}):
-            print(f"  skip localization row {label}: no result")
-            continue
-        records[label] = record
-    obr = records.get("none (OBR)")
-    if obr is None or len(records) < 3:
-        raise SystemExit("localization: the localized runs have not landed yet")
+        records[label] = record if record and "wikitext2" in (record.get("ppl") or {}) else None
+    return records
+
+
+def localization(_runs) -> tuple[str, str]:
+    """Table 2 -- the pure asymmetric target (alpha = 1) on a subset of layers only,
+    OBR elsewhere (7B W4A4KV4 s70, mixed set)."""
+    records = localization_records()
+    obr = records["none (OBR)"]
     rows = []
     for label, _ in LOCALIZATION_ROWS:
-        if label in records:
-            delta = T.delta_vs_obr(records[label], obr)
-            rows.append(" & ".join([label, T.ppl_cell(records[label]),
-                                    "--" if records[label] is obr else f"${delta:+.1f}\\%$"]))
+        record = records[label]
+        if record is None or obr is None:
+            delta = T.PENDING
+        else:
+            delta = "--" if record is obr else f"${T.delta_vs_obr(record, obr):+.1f}\\%$"
+        rows.append(" & ".join([label, T.ppl_cell(record), delta]))
     header = r"Layers with asymmetric target & WikiText-2 test (val) & vs OBR"
     return "localization", _render("lcc", header, [rows])
 
@@ -505,11 +496,7 @@ def _zeroshot_rows(runs, keep) -> list[list[str]]:
     for model, bits, pattern in MAIN_SPEC:
         if not keep(bits, pattern):
             continue
-        tags = runs.get((model, bits, pattern, CALIB))
-        if not tags:
-            continue
-        obr, _, _ = T.select(tags)
-        sel = T.qdrift_of(tags)
+        obr, sel = T.head_pair(runs, model, bits, pattern)
         oz, sz = (obr or {}).get("zeroshot"), (sel or {}).get("zeroshot")
         if not oz:
             print(f"  skip zeroshot row {model} {bits} {pattern}: no OBR zeroshot")
@@ -556,12 +543,12 @@ def zeroshot_full(runs) -> tuple[str, str]:
 # --------------------------------------------------------------------------- #
 # Tables A and B -- mask sources and quantization backends (LLaMA-2-7B, seed 42)
 # --------------------------------------------------------------------------- #
-MASK_SOURCE_SETTINGS = (("W4A4", "s50"), ("W4A4", "s70"), ("W2A16", "s50"))
+MASK_SOURCE_SETTINGS = (("W4A4", "s70"),)
 MASK_SOURCES = (("magnitude", "Magnitude"), ("wanda", "Wanda"), ("sparsegpt", "SparseGPT"))
-BACKEND_PATTERNS = ("s50", "s70")
+BACKEND_PATTERNS = ("s70",)
 BACKENDS = (("rtn", "RTN"), ("gptq", "GPTQ only"), ("two-stage", "OBR two-stage"))
-# Objective -> calibration tag: OBR (0, 0), the pure asymmetric target (1, 0), QDrift.
-OBJECTIVES = (("obr", "seq"), ("asym", "qdrift"), ("qd", T.AUTO_TAG))
+# Objective -> calibration tag, both on the mixed set: OBR (alpha = 0) and QDrift.
+OBJECTIVES = (("obr", "seq"), ("qd", T.AUTO_TAG))
 
 
 def _table_record(bits: str, pattern: str, extra: str, tag: str) -> dict | None:
@@ -569,7 +556,7 @@ def _table_record(bits: str, pattern: str, extra: str, tag: str) -> dict | None:
     the run name that differs from the main run (empty: the main run itself)."""
     folder = T.RESULTS_TABLES if extra else T.RESULTS_V2
     middle = f"{extra}_" if extra else ""
-    path = folder / f"llama2-7b_obr_{bits.lower()}_{pattern}_{middle}c{CALIB}_{tag}_seed42.json"
+    path = folder / f"llama2-7b_obr_{bits.lower()}_{pattern}_{middle}c{MIX}_{tag}_seed42.json"
     if not path.exists():
         return None
     record = json.loads(path.read_text(encoding="utf-8"))
@@ -578,8 +565,7 @@ def _table_record(bits: str, pattern: str, extra: str, tag: str) -> dict | None:
 
 def mask_source_records(bits: str, pattern: str, source: str) -> dict[str, dict | None]:
     extra = "" if source == "sparsegpt" else source
-    return {key: _table_record(bits, pattern, extra, tag)
-            for key, tag in OBJECTIVES if key != "asym"}
+    return {key: _table_record(bits, pattern, extra, tag) for key, tag in OBJECTIVES}
 
 
 def backend_records(pattern: str, backend: str) -> dict[str, dict | None]:
@@ -622,23 +608,48 @@ def _quant_backends(pattern: str) -> tuple[str, str]:
         else:
             best = min(rec, key=lambda k: rec[k]["ppl"]["wikitext2"])
         rows.append(" & ".join([label, *(_bold_if(_test(r), k == best) for k, r in rec.items())]))
-    header = r"Backend & Symmetric $(0,0)$ & Asymmetric $(1,0)$ & QDrift"
-    return f"quant_backends_{pattern}", _render("lccc", header, [rows])
-
-
-def quant_backends_s50(_runs) -> tuple[str, str]:
-    """Table A, 50% -- three quantization backends on one first-stage solution."""
-    return _quant_backends("s50")
+    header = r"Backend & OBR & QDrift"
+    return f"quant_backends_{pattern}", _render("lcc", header, [rows])
 
 
 def quant_backends_s70(_runs) -> tuple[str, str]:
-    """Table A, 70%."""
+    """Table A -- three quantization backends on one first-stage solution, 70%."""
     return _quant_backends("s70")
+
+
+# --------------------------------------------------------------------------- #
+# Calibration ablation -- method x calibration set (LLaMA-2-7B, seed 42)
+# --------------------------------------------------------------------------- #
+CALIB_CELLS = (("seq", T.OBR_CALIB), ("seq", MIX), (T.AUTO_TAG, T.OBR_CALIB), (T.AUTO_TAG, MIX))
+
+
+def calibration_record(runs, bits: str, pattern: str, tag: str, calib: str) -> dict | None:
+    return runs.get(("llama2-7b", bits, pattern, calib), {}).get(tag)
+
+
+def calibration_ablation(runs) -> tuple[str, str]:
+    """OBR and QDrift, each on WikiText-2 (OBR's protocol) and on the mixed set: test PPL
+    and zero-shot average per LLaMA-2-7B setting.  Comparing a method across the two
+    sets isolates the calibration; comparing the methods on one set isolates the objective."""
+    rows = []
+    for _, bits, pattern in GRID_SPEC:
+        cells = []
+        for tag, calib in CALIB_CELLS:
+            r = calibration_record(runs, bits, pattern, tag, calib)
+            cells.append(T.PENDING if r is None else f"{r['ppl']['wikitext2']:.2f}")
+            cells.append(T.PENDING if r is None or not r.get("zeroshot") else f"{float(r['zeroshot']['avg']):.1f}")
+        rows.append(" & ".join([_setting_label(bits, pattern), *cells]))
+    header = (r" & \multicolumn{4}{c}{OBR} & \multicolumn{4}{c}{QDrift} \\" + "\n"
+              + r"\cmidrule(lr){2-5}\cmidrule(lr){6-9}" + "\n"
+              + r" & \multicolumn{2}{c}{WikiText-2} & \multicolumn{2}{c}{mixed} "
+              + r"& \multicolumn{2}{c}{WikiText-2} & \multicolumn{2}{c}{mixed} \\" + "\n"
+              + r"\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}\cmidrule(lr){8-9}" + "\n"
+              + r"Setting & PPL & zs & PPL & zs & PPL & zs & PPL & zs")
+    return "calibration_ablation", _render("l" + "c" * 8, header, [rows])
 
 
 BUILDERS = {
     "mask_sources": mask_sources,
-    "quant_backends_s50": quant_backends_s50,
     "quant_backends_s70": quant_backends_s70,
     "main_results": main_results,
     "grid_vs_prec": grid_vs_prec,
@@ -652,6 +663,7 @@ BUILDERS = {
     "localization": localization,
     "zeroshot": zeroshot,
     "zeroshot_full": zeroshot_full,
+    "calibration_ablation": calibration_ablation,
 }
 
 

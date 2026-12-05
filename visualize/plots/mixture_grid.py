@@ -57,7 +57,7 @@ def _alpha_of(name: str) -> float | None:
     return None
 
 
-def load_points(model: str, setting: str, calib: str = f"c{P.CALIB}") -> list[dict]:
+def load_points(model: str, setting: str, calib: str = f"c{P.MIX}") -> list[dict]:
     """Every constant-alpha point for one model and setting.
 
     Returns dicts with ``alpha``, ``test`` and ``val`` perplexity.
@@ -81,7 +81,7 @@ def load_points(model: str, setting: str, calib: str = f"c{P.CALIB}") -> list[di
 
 def _auto_record(model: str, setting: str, need_ppl: bool = True) -> dict | None:
     """QDrift's seed-42 record; the mixture weights do not need a perplexity."""
-    path = RESULTS_V2 / f"{model}_obr_{setting}_c{P.CALIB}_{T.AUTO_TAG}_seed42.json"
+    path = RESULTS_V2 / f"{model}_obr_{setting}_c{P.MIX}_{T.AUTO_TAG}_seed42.json"
     if not path.exists():
         return None
     record = json.loads(path.read_text(encoding="utf-8"))
@@ -97,11 +97,11 @@ def ppl_vs_sparsity(model: str, quant: str) -> None:
     alpha.  The pure target crossing above OBR at
     high sparsity is the overfitting story.
     """
-    pattern = re.compile(rf"_{quant}_s(\d+)_c{P.CALIB}_")
+    pattern = re.compile(rf"_{quant}_s(\d+)_c{P.MIX}_")
     sparsities = sorted(
         {
             int(match.group(1))
-            for path in RESULTS_V2.glob(f"{model}_*_{quant}_s*_c{P.CALIB}_*seed42.json")
+            for path in RESULTS_V2.glob(f"{model}_*_{quant}_s*_c{P.MIX}_*seed42.json")
             if (match := pattern.search(path.name))
         }
     )
@@ -110,8 +110,9 @@ def ppl_vs_sparsity(model: str, quant: str) -> None:
         points = load_points(model, f"{quant}_s{s}")
         by_alpha = {p["alpha"]: p for p in points}
         obr = by_alpha.get(0.0)
-        selected = min(points, key=lambda p: p["val"]) if points else None
-        if obr is None or selected is None:
+        complete = set(P.GRID_ALPHAS) <= set(by_alpha)
+        selected = min(points, key=lambda p: p["val"]) if points and complete else None
+        if obr is None:
             continue
         pure = by_alpha.get(1.0)
         auto = _auto_record(model, f"{quant}_s{s}")
@@ -119,10 +120,10 @@ def ppl_vs_sparsity(model: str, quant: str) -> None:
             {
                 "s": s / 100,
                 "obr": obr["test"],
-                "selected": selected["test"],
+                "selected": selected["test"] if selected else None,
                 "pure": pure["test"] if pure else None,
                 "auto": auto["ppl"]["wikitext2"] if auto else None,
-                "alpha": selected["alpha"],
+                "alpha": selected["alpha"] if selected else None,
             }
         )
     if len(rows) < 2:
@@ -135,12 +136,13 @@ def ppl_vs_sparsity(model: str, quant: str) -> None:
     if all(r["pure"] is not None for r in rows):
         ax.plot(xs, [r["pure"] for r in rows], color=S.MUTED, marker="^",
                 linestyle="--", label=r"pure asymmetric $(1,0)$")
-    ax.plot(xs, [r["selected"] for r in rows], color=S.SERIES[2], marker="D",
-            markersize=3.5, linestyle=":", label="best fixed grid point")
-    for r in rows:
-        ax.annotate(f"$\\alpha{{=}}{r['alpha']:g}$", (r["s"], r["selected"]),
-                    textcoords="offset points", xytext=(4, -10), fontsize=6,
-                    color=S.SERIES[2])
+    if all(r["selected"] is not None for r in rows):  # only once every grid is complete
+        ax.plot(xs, [r["selected"] for r in rows], color=S.SERIES[2], marker="D",
+                markersize=3.5, linestyle=":", label="best fixed grid point")
+        for r in rows:
+            ax.annotate(f"$\\alpha{{=}}{r['alpha']:g}$", (r["s"], r["selected"]),
+                        textcoords="offset points", xytext=(4, -10), fontsize=6,
+                        color=S.SERIES[2])
     if all(r["auto"] is not None for r in rows):
         ax.plot(xs, [r["auto"] for r in rows], color=S.COMP_COLOR["drift"],
                 marker="o", label="QDrift")
@@ -230,11 +232,10 @@ def _sparsity_tick(pattern: str) -> str:
 
 
 def delta_vs_obr() -> None:
-    """QDrift and the pure target (alpha = 1) against OBR, every main-table row.
+    """QDrift (mixed set) against OBR (WikiText-2), every main-table row.
 
     One panel per model on a shared log axis of test PPL / OBR; OBR is the line
-    at 1.  The filled circle is QDrift, labelled with its
-    test-perplexity change; the hollow triangle is the pure asymmetric target.
+    at 1.  The filled circle is QDrift, labelled with its test-perplexity change.
     """
     runs = T.load_runs()
     models = list(dict.fromkeys(m for m, _, _ in P.MAIN_SPEC))
@@ -251,16 +252,10 @@ def delta_vs_obr() -> None:
         ):
             ticks.append(_sparsity_tick(pattern))
             groups.setdefault(bits, []).append(x)
-            tags = runs.get((model, bits, pattern, P.CALIB))
-            obr, pure, _ = T.select(tags) if tags else (None, None, None)
-            sel = T.qdrift_of(tags) if tags else None
+            obr, sel = T.head_pair(runs, model, bits, pattern)
             if obr is None:
                 continue
             base = obr["ppl"]["wikitext2"]
-            if pure is not None:
-                ratio = pure["ppl"]["wikitext2"] / base
-                ax.plot(x, ratio, marker="^", markersize=5, linestyle="none",
-                        markerfacecolor="white", color=S.MUTED)
             if sel is None:
                 print(f"  pending delta-vs-obr point {model} {bits} {pattern}")
                 continue
@@ -298,11 +293,9 @@ def delta_vs_obr() -> None:
         S.plt.Line2D([], [], color=S.COMP_COLOR["obr"], label="OBR"),
         S.plt.Line2D([], [], color=S.COMP_COLOR["drift"], marker="o", linestyle="none",
                      label="QDrift"),
-        S.plt.Line2D([], [], color=S.MUTED, marker="^", markerfacecolor="white",
-                     linestyle="none", label=r"pure asymmetric $(1,0)$"),
     ]
     fig.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, -0.06),
-               ncol=3, frameon=False)
+               ncol=2, frameon=False)
     S.save(fig, "results__mixture_grid__all__delta-vs-obr")
 
 

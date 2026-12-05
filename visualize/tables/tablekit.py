@@ -39,7 +39,12 @@ RESULTS_TABLES = ROOT / "results" / "v2_tables"
 RESULTS_TIMING = ROOT / "results" / "v2_timing"
 
 # Printed for a result that has not been measured yet.
-PENDING = "--"
+PENDING = "???"
+# Calibration of each side of the paper's comparison (``calib_key`` spelling): OBR keeps its
+# own protocol, WikiText-2 alone at 128 x 1024; QDrift and every objective ablation (OBR's
+# alpha = 0 point included) use MGAA's WikiText-2 + Alpaca set, 128 x 512 from each.
+OBR_CALIB = "128x1024"
+QD_CALIB = "256x512wa"
 # Calibration seeds of the seed study; a mean is shown only when all of them are in.
 SEEDS = (0, 1, 42)
 
@@ -77,7 +82,7 @@ def alpha_of(tag: str | None) -> float | None:
 
 def calib_key(record: dict) -> str | None:
     """The calibration part of a record's key, spelled as in its run name:
-    ``128x1024wa`` for MGAA's WikiText-2 + Alpaca set, ``128x1024`` for WikiText-2 alone."""
+    ``256x512wa`` for MGAA's WikiText-2 + Alpaca set, ``128x1024`` for WikiText-2 alone."""
     size = record.get("calib_size")
     dataset = ((record.get("config") or {}).get("calibration") or {}).get("dataset", "wikitext2")
     return f"{size}wa" if size and dataset == "wt2-alpaca" else size
@@ -128,6 +133,13 @@ def _val(record: dict) -> float:
     """Validation PPL, falling back to test when validation is absent."""
     ppl = record["ppl"]
     return ppl["wikitext2_val"] if ppl.get("wikitext2_val") is not None else ppl["wikitext2"]
+
+
+def head_pair(runs: dict, model: str, bits: str, pattern: str) -> tuple[dict | None, dict | None]:
+    """The paper's comparison at one setting, seed 42: OBR on its own calibration
+    (``OBR_CALIB``) and QDrift on the mixed set (``QD_CALIB``); ``None`` where missing."""
+    obr = runs.get((model, bits, pattern, OBR_CALIB), {}).get("seq")
+    return obr, runs.get((model, bits, pattern, QD_CALIB), {}).get(AUTO_TAG)
 
 
 def qdrift_of(tags: dict[str, dict]) -> dict | None:
@@ -183,9 +195,9 @@ def seeds_of(tags: dict[str, dict], base_tag: str) -> list[float]:
 # Cell formatting
 # --------------------------------------------------------------------------- #
 def ppl_cell(record: dict | None) -> str:
-    """``test (val)`` or ``--``."""
+    """``test (val)`` or ``PENDING``."""
     if record is None:
-        return "--"
+        return PENDING
     ppl = record["ppl"]
     val = ppl.get("wikitext2_val")
     return f"{ppl['wikitext2']:.2f} ({val:.2f})" if val is not None else f"{ppl['wikitext2']:.2f}"

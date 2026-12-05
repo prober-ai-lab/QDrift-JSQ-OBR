@@ -11,8 +11,9 @@ Keys are ``/``-separated; ``<m>`` is a model id (``llama2-7b``, ``llama3.1-8b``,
 ``llama2-13b``) and ``<s>`` a setting (``w4a4-s70``, ``w4a16-s50``, ``w2a16-s50``,
 ``w4a4-4to8p`` fully pairwise, ``w4a4-4to8m`` mixed 40% pairwise).
 
-    <m>/<s>/{obr,obr-val,qd,qd-val,pure,pure-val}     test / val perplexity (2 dp)
-    <m>/<s>/{qd-delta,pure-delta}                     signed % vs OBR, test (1 dp)
+    <m>/<s>/{obr,obr-val,qd,qd-val}                   headline: OBR on WikiText-2, QDrift on the mixed set
+    <m>/<s>/{obr-mix,obr-mix-val,pure,pure-val}       mixed set: OBR and the pure target (alpha = 1)
+    <m>/<s>/{qd-delta,pure-delta}                     signed % vs OBR (pure: vs OBR on the mixed set), test
     <m>/<s>/{qd-red}                                  |qd-delta| rounded to an integer
     <m>/<s>/{qd-abs,pure-abs}                         |qd-delta|, |pure-delta| (1 dp)
     <m>/qd-delta-{min,max}                            signed range of qd-delta over a model's rows
@@ -23,8 +24,12 @@ Keys are ``/``-separated; ``<m>`` is a model id (``llama2-7b``, ``llama3.1-8b``,
     llama2-7b/<s>/grid-share                          (OBR - QDrift) / (OBR - grid), % of test PPL
     grid-share-{min,max}, grid-runs-{min,max}         over the 7B settings
     grid-{qd-wins,grid-wins,settings}                 7B settings where each has the lower test PPL
-    <m>/<s>/seed/{obr-mean,obr-sd,qd-mean,qd-sd,delta,gap,gap-ratio}
-    seed/min-gap-ratio                                smallest gap / larger sd over the seed rows
+    <m>/<s>/seed/{obr,qd}-{mean,sd}, delta, se        seed study, test PPL (delta in %)
+    <m>/<s>/seed/{obr,qd}-zs-{mean,sd}, zs-delta, zs-se   seed study, zero-shot average (points)
+    calib/<s>/{obr-wt,obr-mix,qd-wt,qd-mix}/{ppl,zs}  calibration ablation cells (7B, seed 42)
+    calib/<s>/zs-{calib-obr,calib-qd,obj-wt,obj-mix,head}  zero-shot differences (points)
+    calib/zs-{calib-obr,obj-mix}-{min,max,pos}, calib/settings
+    calib/<size>/<s>/obr                              OBR on WikiText-2 at other calibration sizes
     <m>/<s>/zs/<task>/{obr,qd,diff}                   zero-shot accuracy (1 dp), diff signed
     <m>/<s>/zs/{wins,min-diff,max-diff,max-abs,min-abs}  over the six tasks (avg excluded)
     zs/<g>/{ppl-red-min,ppl-red-max,wins,pairs,max-abs-llama2}  per setting group <g>
@@ -33,13 +38,14 @@ Keys are ``/``-separated; ``<m>`` is a model id (``llama2-7b``, ``llama3.1-8b``,
     <m>/fp16/zs/<task>                                FP16 dense reference
     <m>/<s>/time/{obr,qd,ratio}                       compression minutes, QDrift / OBR
     zs/[<m>/]{obr-avg-wins,settings}                  settings where OBR has the higher avg
+    zs/qd-avg-wins                                    settings where QDrift has the higher avg
+    head/{ppl-wins,settings}                          main rows where QDrift has the lower test PPL
     zs/obr-avg-wins-lt1                               ... of which by less than one point
     zs/chance                                         chance level of the six-task average
     time/ratio-{min,max}                              range of the compression-time ratio
     loc/<row>/{ppl,ppl-val,delta}, loc/late-ratio     Table 2 (localization)
     sweep/a<alpha>/{ppl,ppl-val}                      Table 4
     mask/{score,exact,qd,mask-gain,qd-delta}          Table 5
-    calib/<size>/<s>/obr                              OBR at other calibration sizes
     drift/<comp>/{ppl,first-above-1,rel-min,rel-max,ratio-min,ratio-max}, drift/dense/ppl
     drift/<comp>/removed-{min,max}                    Fig. 4 right: % of inj.+inh. removed, blocks >= 4
     drift/cancel/{min,max}                            Fig. 4 left: % linearly cancellable (OBR prefix),
@@ -56,7 +62,7 @@ Keys are ``/``-separated; ``<m>`` is a model id (``llama2-7b``, ``llama3.1-8b``,
     masks/<s>/<source>/{obr,qd,delta}                 mask sources (LLaMA-2-7B)
     backends/<s>/<backend>/{obr,asym,qd}              quantization backends (LLaMA-2-7B)
 
-A known key whose result has not been measured yet is ``--`` (``T.PENDING``).  A range,
+A known key whose result has not been measured yet is ``???`` (``T.PENDING``).  A range,
 count or mean is ``--`` until every run behind it has a result.
 
 Signed values carry ``\\ensuremath{-}`` / ``\\ensuremath{+}`` so they work in text and
@@ -118,85 +124,108 @@ class Numbers:
 
 
 def main_numbers(n: Numbers, runs) -> None:
-    model_deltas, overfit_s50, grid_share, grid_runs = defaultdict(list), [], [], []
+    """Headline rows (OBR on WikiText-2 against QDrift on the mixed set) and, on the mixed
+    set, OBR (``obr-mix``), the pure target and the validation-selected grid point."""
+    model_deltas, overfit_s50, grid_share = defaultdict(list), [], []
     missing: set[str] = set()  # models with a main row that has no QDrift perplexity yet
+    grid_done = True
     for model, bits, pattern in P.MAIN_SPEC + [s for s in P.OVERFIT_SPEC if s not in P.MAIN_SPEC]:
-        tags = runs.get((model, bits, pattern, P.CALIB))
-        if not tags:
-            continue
-        obr, pure, grid = T.select(tags)
-        sel = T.qdrift_of(tags)
         base = f"{model}/{setting_id(bits, pattern)}"
-        n.ppl(f"{base}/obr", obr)
-        if pure is not None:
+        mix = runs.get((model, bits, pattern, P.MIX), {})
+        obr_mix, pure = mix.get("seq"), mix.get("qdrift")
+        if obr_mix is not None:
+            n.ppl(f"{base}/obr-mix", obr_mix)
+        else:
+            n.pending(base, "obr-mix", "obr-mix-val")
+        if pure is not None and obr_mix is not None:
             n.ppl(f"{base}/pure", pure)
-            n[f"{base}/pure-delta"] = signed(T.delta_vs_obr(pure, obr))
-            n[f"{base}/pure-abs"] = f"{abs(T.delta_vs_obr(pure, obr)):.1f}"
+            n[f"{base}/pure-delta"] = signed(T.delta_vs_obr(pure, obr_mix))
+            n[f"{base}/pure-abs"] = f"{abs(T.delta_vs_obr(pure, obr_mix)):.1f}"
             if (bits, pattern) == ("W4A4", "s50"):
-                overfit_s50.append(abs(T.delta_vs_obr(pure, obr)))
+                overfit_s50.append(abs(T.delta_vs_obr(pure, obr_mix)))
+        else:
+            n.pending(base, "pure", "pure-val", "pure-delta", "pure-abs")
         if (model, bits, pattern) not in P.MAIN_SPEC:
             continue
-        if sel is None:
+        obr, sel = T.head_pair(runs, model, bits, pattern)
+        if obr is not None:
+            n.ppl(f"{base}/obr", obr)
+        else:
+            n.pending(base, "obr", "obr-val")
+        if sel is None or obr is None:
             missing.add(model)
-            n.pending(base, "qd", "qd-val", "qd-delta", "qd-red", "qd-abs",
-                      "mean-alpha")
+            n.pending(base, "qd", "qd-val", "qd-delta", "qd-red", "qd-abs", "mean-alpha")
+        else:
+            n.ppl(f"{base}/qd", sel)
+            delta = T.delta_vs_obr(sel, obr)
+            n[f"{base}/qd-delta"] = signed(delta)
+            n[f"{base}/qd-red"] = f"{abs(delta):.0f}"
+            n[f"{base}/qd-abs"] = f"{abs(delta):.1f}"
+            model_deltas[model].append(round(delta, 1))
+            mean = T.mean_alpha(sel)
+            n[f"{base}/mean-alpha"] = f"{mean:.2f}" if mean is not None else T.PENDING
+        if (model, bits, pattern) not in P.GRID_SPEC:
             continue
-        n.ppl(f"{base}/qd", sel)
-        delta = T.delta_vs_obr(sel, obr)
-        n[f"{base}/qd-delta"] = signed(delta)
-        n[f"{base}/qd-red"] = f"{abs(delta):.0f}"
-        n[f"{base}/qd-abs"] = f"{abs(delta):.1f}"
-        model_deltas[model].append(round(delta, 1))
-        mean = T.mean_alpha(sel)
-        if mean is not None:
-            n[f"{base}/mean-alpha"] = f"{mean:.2f}"
-        if (model, bits, pattern) in P.GRID_SPEC and grid is not obr:
-            n.ppl(f"{base}/grid", grid)
-            n[f"{base}/grid-delta"] = signed(T.delta_vs_obr(grid, obr))
-            n[f"{base}/grid-alpha"] = f"{T.alpha_of(grid['calibration']):g}"
-            n[f"{base}/grid-runs"] = f"{T.grid_size(tags)}"
-            o, q, g = (r["ppl"]["wikitext2"] for r in (obr, sel, grid))
-            grid_share.append(100 * (o - q) / (o - g))
-            grid_runs.append(T.grid_size(tags))
-            n[f"{base}/grid-share"] = f"{grid_share[-1]:.0f}"
-    if "llama2-7b" in missing:
-        n.pending("", "grid-share-min", "grid-share-max", "grid-runs-min", "grid-runs-max",
-                  "grid-qd-wins", "grid-grid-wins", "grid-settings")
-    elif grid_share:
+        _, _, grid = T.select(mix)
+        if sel is None or obr_mix is None or grid is None or not P._grid_complete(mix):
+            grid_done = False
+            n.pending(base, "grid", "grid-val", "grid-delta", "grid-alpha", "grid-runs", "grid-share")
+            continue
+        n.ppl(f"{base}/grid", grid)
+        n[f"{base}/grid-delta"] = signed(T.delta_vs_obr(grid, obr_mix))
+        n[f"{base}/grid-alpha"] = f"{T.alpha_of(grid['calibration']):g}"
+        n[f"{base}/grid-runs"] = f"{len(P.GRID_ALPHAS)}"
+        o, q, g = (r["ppl"]["wikitext2"] for r in (obr_mix, sel, grid))
+        grid_share.append(100 * (o - q) / (o - g) if o != g else float("inf"))
+        n[f"{base}/grid-share"] = f"{grid_share[-1]:.0f}"
+    if grid_done and grid_share:
         n["grid-share-min"], n["grid-share-max"] = f"{min(grid_share):.0f}", f"{max(grid_share):.0f}"
-        n["grid-runs-min"], n["grid-runs-max"] = f"{min(grid_runs)}", f"{max(grid_runs)}"
         n["grid-qd-wins"] = f"{sum(s > 100 for s in grid_share)}"
         n["grid-grid-wins"] = f"{sum(s < 100 for s in grid_share)}"
         n["grid-settings"] = f"{len(grid_share)}"
+    else:
+        n.pending("", "grid-share-min", "grid-share-max", "grid-qd-wins", "grid-grid-wins", "grid-settings")
     for model in P.MODEL_DISP:
         deltas = model_deltas[model]
-        if model in missing:
+        if model in missing or not deltas:
             n.pending(model, "qd-delta-min", "qd-delta-max")
             continue
         n[f"{model}/qd-delta-min"], n[f"{model}/qd-delta-max"] = signed(min(deltas)), signed(max(deltas))
-    n["overfit/w4a4-s50/max-abs"] = f"{max(overfit_s50):.1f}"
+    n["overfit/w4a4-s50/max-abs"] = f"{max(overfit_s50):.1f}" if overfit_s50 else T.PENDING
+    rows = sum(len(d) for d in model_deltas.values())
+    if missing:
+        n.pending("head", "ppl-wins", "settings")
+    else:
+        n["head/ppl-wins"] = f"{sum(d < 0 for v in model_deltas.values() for d in v)}"
+        n["head/settings"] = f"{rows}"
 
 
 def seed_numbers(n: Numbers, runs) -> None:
-    ratios, complete = [], True
+    """Seed study: OBR (WikiText-2) against QDrift (mixed set), PPL and zero-shot average."""
     for model, bits, pattern in P.SEED_SPEC:
-        tags = runs[(model, bits, pattern, P.CALIB)]
-        obr_seeds = T.seeds_of(tags, "seq") or T.seeds_of(tags, "qdrift-a0")
-        qd_seeds = T.seeds_of(tags, T.AUTO_TAG)
-        om, osd = T.mean_sd(obr_seeds)
         base = f"{model}/{setting_id(bits, pattern)}/seed"
-        n[f"{base}/obr-mean"], n[f"{base}/obr-sd"] = f"{om:.2f}", f"{osd:.2f}"
-        if len(qd_seeds) != len(T.SEEDS):
-            complete = False
-            n.pending(base, "qd-mean", "qd-sd", "delta", "gap", "gap-ratio")
-            continue
-        sm, ssd = T.mean_sd(qd_seeds)
-        n[f"{base}/qd-mean"], n[f"{base}/qd-sd"] = f"{sm:.2f}", f"{ssd:.2f}"
-        n[f"{base}/delta"] = signed(100 * (sm - om) / om)
-        n[f"{base}/gap"] = f"{om - sm:.2f}"
-        n[f"{base}/gap-ratio"] = f"{(om - sm) / max(osd, ssd):.1f}"
-        ratios.append((om - sm) / max(osd, ssd))
-    n["seed/min-gap-ratio"] = f"{min(ratios):.1f}" if complete else T.PENDING
+        for metric, digits in (("ppl", 2), ("zs", 1)):
+            key = "" if metric == "ppl" else "zs-"
+            values = {side: P.seed_values(runs, model, bits, pattern, side, metric) for side in ("obr", "qd")}
+            stats = {}
+            for side, vals in values.items():
+                if len(vals) != len(T.SEEDS):
+                    n.pending(base, f"{side}-{key}mean", f"{side}-{key}sd")
+                    continue
+                m, sd = T.mean_sd(vals)
+                stats[side] = (m, sd)
+                n[f"{base}/{side}-{key}mean"], n[f"{base}/{side}-{key}sd"] = f"{m:.{digits}f}", f"{sd:.{digits}f}"
+            if len(stats) < 2:
+                n.pending(base, f"{key}delta", f"{key}se")
+                continue
+            (om, osd), (qm, qsd) = stats["obr"], stats["qd"]
+            k = len(T.SEEDS)
+            se = math.sqrt(osd**2 / (k - 1) + qsd**2 / (k - 1))  # SE of the difference of means (sample SD)
+            if metric == "ppl":
+                n[f"{base}/delta"] = signed(100 * (qm - om) / om)
+            else:
+                n[f"{base}/zs-delta"] = signed(qm - om, 2)
+            n[f"{base}/{key}se"] = f"{se:.2f}"
 
 
 def zeroshot_numbers(n: Numbers, runs) -> None:
@@ -207,17 +236,13 @@ def zeroshot_numbers(n: Numbers, runs) -> None:
             fp16[model] = json.loads(path.read_text(encoding="utf-8"))["zeroshot"]
             for key in TASKS + ["avg"]:
                 n[f"{model}/fp16/zs/{key}"] = f"{fp16[model][key]:.1f}"
-    obr_wins = obr_wins_lt1 = settings = 0
+    obr_wins = obr_wins_lt1 = settings = qd_wins = 0
     per_model = {model: [0, 0, True] for model in P.MODEL_DISP}  # OBR wins, settings, complete
     complete, missing = True, set()  # missing: setting groups without every zero-shot result
     group = defaultdict(lambda: {"red": [], "wins": 0, "pairs": 0, "abs-llama2": []})
     for model, bits, pattern in P.MAIN_SPEC:
-        tags = runs.get((model, bits, pattern, P.CALIB))
-        if not tags:
-            continue
-        obr, _, _ = T.select(tags)
-        sel = T.qdrift_of(tags)
-        oz, sz = obr.get("zeroshot"), (sel or {}).get("zeroshot")
+        obr, sel = T.head_pair(runs, model, bits, pattern)
+        oz, sz = (obr or {}).get("zeroshot"), (sel or {}).get("zeroshot")
         base = f"{model}/{setting_id(bits, pattern)}/zs"
         if not oz or not sz:
             complete = per_model[model][2] = False
@@ -252,6 +277,7 @@ def zeroshot_numbers(n: Numbers, runs) -> None:
         settings += 1
         oa, sa = round(float(oz["avg"]), 1), round(float(sz["avg"]), 1)
         obr_wins += oa > sa
+        qd_wins += sa > oa
         per_model[model][0] += oa > sa
         per_model[model][1] += 1
         obr_wins_lt1 += sa < oa < sa + 1.0
@@ -263,8 +289,9 @@ def zeroshot_numbers(n: Numbers, runs) -> None:
     if complete:
         n["zs/obr-avg-wins"], n["zs/settings"] = f"{obr_wins}", f"{settings}"
         n["zs/obr-avg-wins-lt1"] = f"{obr_wins_lt1}"
+        n["zs/qd-avg-wins"] = f"{qd_wins}"
     else:
-        n.pending("zs", "obr-avg-wins", "settings", "obr-avg-wins-lt1")
+        n.pending("zs", "obr-avg-wins", "settings", "obr-avg-wins-lt1", "qd-avg-wins")
     for gid in ("w4a4-s50", "w2a16-s50", "4to8"):
         if gid in missing:
             n.pending(f"zs/{gid}", "ppl-red-min", "ppl-red-max", "wins", "pairs", "max-abs-llama2")
@@ -303,39 +330,43 @@ def time_numbers(n: Numbers) -> None:
 
 
 def ablation_numbers(n: Numbers, runs) -> None:
+    """Localization, alpha sweep and mask selection (LLaMA-2-7B, mixed set)."""
     ids = {"seq": "none", "qdrift": "all", "qdrift-Mattn": "attn",
            "qdrift-Mmlp_in": "mlp-in", "qdrift-Mmlp_out": "mlp-out"}
-    loc = {}
-    for _, tag in P.LOCALIZATION_ROWS:
-        record = json.loads((T.RESULTS_V2 / f"{P.LOCALIZATION_BASE}_{tag}_seed42.json")
-                            .read_text(encoding="utf-8"))
-        loc[ids.get(tag, "b" + tag.removeprefix("qdrift-L"))] = record
+    records = P.localization_records()
+    loc = {ids.get(tag, "b" + tag.removeprefix("qdrift-L")): records[label] for label, tag in P.LOCALIZATION_ROWS}
     for row, record in loc.items():
+        if record is None or loc["none"] is None:
+            n.pending(f"loc/{row}", "ppl", "ppl-val", "delta")
+            continue
         n.ppl(f"loc/{row}/ppl", record)
         n[f"loc/{row}/delta"] = signed(T.delta_vs_obr(record, loc["none"]))
-    n["loc/late-ratio"] = f"{loc['b8-31']['ppl']['wikitext2'] / loc['none']['ppl']['wikitext2']:.1f}"
+    late, none = loc["b8-31"], loc["none"]
+    n["loc/late-ratio"] = (f"{late['ppl']['wikitext2'] / none['ppl']['wikitext2']:.1f}"
+                           if late is not None and none is not None else T.PENDING)
 
-    s70 = runs[("llama2-7b", "W4A4", "s70", P.CALIB)]
-    for tag, record in s70.items():
-        alpha = T.alpha_of(tag)
-        if "@" not in tag and alpha is not None:
-            n.ppl(f"sweep/a{alpha:g}/ppl", record)
+    s70 = runs.get(("llama2-7b", "W4A4", "s70", P.MIX), {})
+    line = {T.alpha_of(t): r for t, r in s70.items() if "@" not in t and T.alpha_of(t) is not None}
+    for alpha in P.GRID_ALPHAS:
+        if alpha in line:
+            n.ppl(f"sweep/a{alpha:g}/ppl", line[alpha])
+        else:
+            n.pending(f"sweep/a{alpha:g}", "ppl", "ppl-val")
 
-    score = runs[("llama2-7b", "W4A4", "4to8p", P.CALIB)]["seq"]
-    obs = runs[("llama2-7b", "W4A4", "4to8p-obs", P.CALIB)]
-    obr, _, _ = T.select(obs)
-    sel = T.qdrift_of(obs)
-    n.ppl("mask/score", score)
-    n.ppl("mask/exact", obr)
-    n["mask/mask-gain"] = f"{-T.delta_vs_obr(obr, score):.0f}"
-    if sel is None:
-        n.pending("mask", "qd", "qd-val", "qd-delta")
-    else:
-        n.ppl("mask/qd", sel)
-        n["mask/qd-delta"] = signed(T.delta_vs_obr(sel, obr))
+    score = runs.get(("llama2-7b", "W4A4", "4to8p", P.MIX), {}).get("seq")
+    obs = runs.get(("llama2-7b", "W4A4", "4to8p-obs", P.MIX), {})
+    obr, sel = obs.get("seq"), T.qdrift_of(obs)
+    for key, record in (("score", score), ("exact", obr), ("qd", sel)):
+        if record is None:
+            n.pending("mask", key, f"{key}-val")
+        else:
+            n.ppl(f"mask/{key}", record)
+    n["mask/mask-gain"] = f"{-T.delta_vs_obr(obr, score):.0f}" if obr and score else T.PENDING
+    n["mask/qd-delta"] = signed(T.delta_vs_obr(sel, obr)) if obr and sel else T.PENDING
 
+    # OBR on WikiText-2 at other calibration sizes (the calibration-size paragraph).
     for (model, bits, pattern, calib), tags in runs.items():
-        if model == "llama2-7b" and calib != P.CALIB and "seq" in tags:
+        if model == "llama2-7b" and calib not in (T.OBR_CALIB, T.QD_CALIB) and "seq" in tags:
             n[f"calib/{calib}/{setting_id(bits, pattern)}/obr"] = f"{tags['seq']['ppl']['wikitext2']:.2f}"
 
 
@@ -353,6 +384,44 @@ def table_numbers(n: Numbers) -> None:
         for backend, _ in P.BACKENDS:
             for key, record in P.backend_records(pattern, backend).items():
                 n[f"backends/w4a4-{pattern}/{backend}/{key}"] = P._test(record)
+
+
+def calibration_numbers(n: Numbers, runs) -> None:
+    """The calibration ablation (LLaMA-2-7B, seed 42): each cell's test PPL and zero-shot
+    average, the calibration's effect on each method (mixed - WikiText-2) and the
+    objective's on each set (QDrift - OBR); ``zs`` differences in points, ``ppl`` in %."""
+    names = {("seq", T.OBR_CALIB): "obr-wt", ("seq", P.MIX): "obr-mix",
+             (T.AUTO_TAG, T.OBR_CALIB): "qd-wt", (T.AUTO_TAG, P.MIX): "qd-mix"}
+    calib_zs, obj_zs = [], []
+    for _, bits, pattern in P.GRID_SPEC:
+        base = f"calib/{setting_id(bits, pattern)}"
+        rec = {name: P.calibration_record(runs, bits, pattern, tag, calib) for (tag, calib), name in names.items()}
+        for name, r in rec.items():
+            n[f"{base}/{name}/ppl"] = f"{r['ppl']['wikitext2']:.2f}" if r else T.PENDING
+            n[f"{base}/{name}/zs"] = (f"{float(r['zeroshot']['avg']):.1f}" if r and r.get("zeroshot")
+                                      else T.PENDING)
+
+        def zs(name):
+            r = rec[name]
+            return float(r["zeroshot"]["avg"]) if r and r.get("zeroshot") else None
+
+        for key, (a, b) in {"calib-obr": ("obr-mix", "obr-wt"), "calib-qd": ("qd-mix", "qd-wt"),
+                            "obj-wt": ("qd-wt", "obr-wt"), "obj-mix": ("qd-mix", "obr-mix"),
+                            "head": ("qd-mix", "obr-wt")}.items():
+            za, zb = zs(a), zs(b)
+            n[f"{base}/zs-{key}"] = signed(za - zb) if za is not None and zb is not None else T.PENDING
+            if key == "calib-obr" and za is not None and zb is not None:
+                calib_zs.append(za - zb)
+            if key == "obj-mix" and za is not None and zb is not None:
+                obj_zs.append(za - zb)
+    complete = len(calib_zs) == len(P.GRID_SPEC) and len(obj_zs) == len(P.GRID_SPEC)
+    for key, vals in (("calib-obr", calib_zs), ("obj-mix", obj_zs)):
+        if complete:
+            n[f"calib/zs-{key}-min"], n[f"calib/zs-{key}-max"] = signed(min(vals)), signed(max(vals))
+            n[f"calib/zs-{key}-pos"] = f"{sum(v > 0 for v in vals)}"
+        else:
+            n.pending("calib", f"zs-{key}-min", f"zs-{key}-max", f"zs-{key}-pos")
+    n["calib/settings"] = f"{len(P.GRID_SPEC)}"
 
 
 def drift_numbers(n: Numbers) -> None:
@@ -544,6 +613,7 @@ def collect() -> Numbers:
     time_numbers(n)
     ablation_numbers(n, runs)
     table_numbers(n)
+    calibration_numbers(n, runs)
     drift_numbers(n)
     grid_numbers(n)
     feasible_numbers(n)

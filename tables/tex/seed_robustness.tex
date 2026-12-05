@@ -1,10 +1,9 @@
-\begin{tabular}{llccc}
+\begin{tabular}{llcccc}
 \toprule
-Model & Setting & OBR & QDrift & vs OBR \\
+ & & \multicolumn{2}{c}{WikiText-2 test PPL} & \multicolumn{2}{c}{Zero-shot avg.} \\
+\cmidrule(lr){3-4}\cmidrule(lr){5-6}
+Model & Setting & OBR & QDrift & OBR & QDrift \\
 \midrule
-LLaMA-2-7B & W2A16 g128 50\% & $29.82\pm0.52$ & $\mathbf{9.39\pm0.03}$ & $-68.5\%$ \\
- & W4A4KV4 70\% & $34.50\pm0.78$ & $\mathbf{21.57\pm0.60}$ & $-37.5\%$ \\
-LLaMA-3.1-8B & W2A16 g128 50\% & $22.30\pm0.23$ & $\mathbf{15.49\pm0.32}$ & $-30.5\%$ \\
- & W4A4KV4 70\% & $59.63\pm2.81$ & $\mathbf{40.50\pm0.27}$ & $-32.1\%$ \\
+LLaMA-2-7B & W4A4KV4 50\% & $7.70\pm0.07$ & $\mathbf{7.43\pm0.02}$ & $59.9\pm0.3$ & $\mathbf{60.2\pm0.1}$ \\
 \bottomrule
 \end{tabular}
