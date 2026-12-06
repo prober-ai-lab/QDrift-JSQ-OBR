@@ -1,10 +1,17 @@
-\begin{tabular}{llcc}
+\begin{tabular}{lc}
 \toprule
-Setting & Method & Wiki2 PPL & Zero-shot avg. \\
+ & \multicolumn{1}{c}{W4A4KV4} \\
+\cmidrule(lr){2-2}
+Method & 50\% \\
 \midrule
-BF16 reference & -- & 7.54 & 74.2 \\
+\multicolumn{2}{l}{\textit{WikiText-2 PPL $\downarrow$}} \\
+BF16 & \multicolumn{1}{c}{7.54} \\
+OBR & $\mathbf{9.58}$ \\
+QDrift & 9.79 \\
 \midrule
-W4A4KV4 50\% & OBR & $\mathbf{9.58}$ & $\mathbf{67.6}$ \\
- & QDrift & 9.79 & 67.5 \\
+\multicolumn{2}{l}{\textit{Zero-shot average (\%) $\uparrow$}} \\
+BF16 & \multicolumn{1}{c}{74.2} \\
+OBR & $\mathbf{67.6}$ \\
+QDrift & 67.5 \\
 \bottomrule
 \end{tabular}

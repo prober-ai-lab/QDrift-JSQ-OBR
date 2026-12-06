@@ -553,7 +553,8 @@ def zeroshot_full(runs) -> tuple[str, str]:
 # --------------------------------------------------------------------------- #
 MOE_MODEL = "qwen4-35b-a3b"
 MOE_DISP = "Qwen4-35B-A3B"
-MOE_SPEC = (("W4A4", "s50"), ("W4A4", "4to8p-obs"), ("W2A16", "s50"))
+MOE_SPEC = (("W4A4", "s50"), ("W4A4", "s60"), ("W4A4", "s70"), ("W4A4", "4to8p-obs"),
+            ("W4A16", "s50"), ("W4A16", "s70"), ("W2A16", "s50"))
 
 
 def _moe_complete(record: dict | None) -> bool:
@@ -578,26 +579,48 @@ def moe_reference() -> dict | None:
 
 
 def moe_results(runs) -> tuple[str, str]:
-    """Qwen4-35B-A3B: WikiText-2 test PPL and six-task zero-shot average of OBR and
-    QDrift per completed setting, with the uncompressed BF16 model as reference; the
-    better value of each pair is bold."""
+    """Qwen4-35B-A3B, one column per fully evaluated setting (grouped by bit width as in
+    the main table): WikiText-2 test PPL and the six-task zero-shot average of OBR and
+    QDrift, under the uncompressed BF16 model; the better value of each pair is bold."""
     ref = moe_reference()
-    if ref is None:
-        raise SystemExit("moe_results: no BF16 reference yet")
-    blocks = [[f"BF16 reference & -- & {ref['ppl']['wikitext2']:.2f} & {ref['zeroshot']['avg']:.1f}"]]
-    for bits, pattern, obr, qd in moe_pairs(runs):
-        setting = T.BITS_LABEL[bits] + (" 4:8p" if pattern.startswith("4to8") else f" {SPARSITY_DISP[pattern]}")
-        ppl = [round(r["ppl"]["wikitext2"], 2) for r in (obr, qd)]
-        avg = [round(r["zeroshot"]["avg"], 1) for r in (obr, qd)]
+    pairs = moe_pairs(runs)
+    if ref is None or not pairs:
+        raise SystemExit("moe_results: no completed setting yet")
+    groups: list[tuple[str, int]] = []
+    for bits, _, _, _ in pairs:
+        if groups and groups[-1][0] == bits:
+            groups[-1] = (bits, groups[-1][1] + 1)
+        else:
+            groups.append((bits, 1))
+    labels = ["4:8p" if p.startswith("4to8") else SPARSITY_DISP[p] for _, p, _, _ in pairs]
+    n = len(pairs)
+    head1 = " & " + " & ".join(rf"\multicolumn{{{k}}}{{c}}{{{T.BITS_LABEL[b]}}}" for b, k in groups)
+    rules, col = [], 2
+    for _, k in groups:
+        rules.append(rf"\cmidrule(lr){{{col}-{col + k - 1}}}")
+        col += k
+    head2 = "Method & " + " & ".join(labels)
 
-        def cell(values, i, digits, lower_better):
-            best = min(values) if lower_better else max(values)
-            text = f"{values[i]:.{digits}f}"
-            return f"$\\mathbf{{{text}}}$" if values[0] != values[1] and values[i] == best else text
+    def block(title, get, digits, lower_better):
+        rows = [rf"\multicolumn{{{n + 1}}}{{l}}{{\textit{{{title}}}}} \\"]
+        rows.append(f"BF16 & \\multicolumn{{{n}}}{{c}}{{{get(ref):.{digits}f}}}" + r" \\")
+        cells = {"OBR": [], "QDrift": []}
+        for _, _, obr, qd in pairs:
+            o, q = round(get(obr), digits), round(get(qd), digits)
+            for name, value, other in (("OBR", o, q), ("QDrift", q, o)):
+                better = value < other if lower_better else value > other
+                text = f"{value:.{digits}f}"
+                cells[name].append(rf"$\mathbf{{{text}}}$" if better else text)
+        rows += [f"{name} & " + " & ".join(values) + r" \\" for name, values in cells.items()]
+        return rows
 
-        blocks.append([f"{setting} & OBR & {cell(ppl, 0, 2, True)} & {cell(avg, 0, 1, False)}",
-                       f" & QDrift & {cell(ppl, 1, 2, True)} & {cell(avg, 1, 1, False)}"])
-    return "moe_results", _render("llcc", "Setting & Method & Wiki2 PPL & Zero-shot avg.", blocks)
+    lines = [r"\begin{tabular}{l" + "c" * n + "}", r"\toprule", head1 + r" \\", " ".join(rules),
+             head2 + r" \\", r"\midrule"]
+    lines += block(r"WikiText-2 PPL $\downarrow$", lambda r: r["ppl"]["wikitext2"], 2, True)
+    lines.append(r"\midrule")
+    lines += block(r"Zero-shot average (\%) $\uparrow$", lambda r: r["zeroshot"]["avg"], 1, False)
+    lines += [r"\bottomrule", r"\end{tabular}"]
+    return "moe_results", "\n".join(lines)
 
 
 # --------------------------------------------------------------------------- #
