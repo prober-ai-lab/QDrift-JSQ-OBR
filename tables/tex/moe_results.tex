@@ -1,17 +1,17 @@
-\begin{tabular}{lccc}
+\begin{tabular}{lcccc}
 \toprule
- & \multicolumn{2}{c}{W4A4KV4} & \multicolumn{1}{c}{W4A16} \\
-\cmidrule(lr){2-3} \cmidrule(lr){4-4}
-Method & 50\% & 4:8p & 50\% \\
+ & \multicolumn{2}{c}{W4A4KV4} & \multicolumn{1}{c}{W4A16} & \multicolumn{1}{c}{W2A16 g128} \\
+\cmidrule(lr){2-3} \cmidrule(lr){4-4} \cmidrule(lr){5-5}
+Method & 50\% & 4:8p & 50\% & 50\% \\
 \midrule
-\multicolumn{4}{l}{\textit{WikiText-2 PPL $\downarrow$}} \\
-BF16 & \multicolumn{3}{c}{7.54} \\
-OBR & $\mathbf{9.59}$ & $\mathbf{13.59}$ & $\mathbf{8.07}$ \\
-QDrift & 9.79 & 15.18 & 8.13 \\
+\multicolumn{5}{l}{\textit{WikiText-2 PPL $\downarrow$}} \\
+BF16 & \multicolumn{4}{c}{7.54} \\
+OBR & $\mathbf{9.59}$ & $\mathbf{13.59}$ & $\mathbf{8.07}$ & $\mathbf{9.37}$ \\
+QDrift & 9.79 & 15.18 & 8.13 & 9.68 \\
 \midrule
-\multicolumn{4}{l}{\textit{Zero-shot average (\%) $\uparrow$}} \\
-BF16 & \multicolumn{3}{c}{74.2} \\
-OBR & 66.9 & $\mathbf{53.7}$ & $\mathbf{74.0}$ \\
-QDrift & $\mathbf{67.2}$ & 52.6 & 73.6 \\
+\multicolumn{5}{l}{\textit{Zero-shot average (\%) $\uparrow$}} \\
+BF16 & \multicolumn{4}{c}{74.2} \\
+OBR & 66.9 & $\mathbf{53.7}$ & $\mathbf{74.0}$ & $\mathbf{68.3}$ \\
+QDrift & $\mathbf{67.2}$ & 52.6 & 73.6 & 67.7 \\
 \bottomrule
 \end{tabular}
