@@ -24,10 +24,14 @@ from qdrift.moe.evaluate import load_compressed_moe, load_dense_moe
 __all__ = ["reference", "run"]
 
 
-def _evaluate(model, tokenizer, device: str, args: argparse.Namespace, label: str) -> dict:
+def _evaluate(model, tokenizer, device: str, args: argparse.Namespace, label: str, partial=None) -> dict:
+    """Perplexity, then zero-shot; ``partial(record)`` saves the perplexity before the
+    (hours-long) zero-shot pass, so the paper can pick it up early."""
     record: dict[str, object] = {}
     if args.ppl:
         record["ppl"] = ppl_all(model, tokenizer, device, args.eval_batch_size, label)
+        if partial is not None and args.zeroshot:
+            partial(record)
     if args.zeroshot:
         tasks = tuple(task for task in args.lm_eval_tasks.split(",") if task)
         record["zeroshot"] = zeroshot_eval(model, tokenizer, tasks, batch_size=args.zeroshot_batch_size)
@@ -66,7 +70,10 @@ def run(args: argparse.Namespace, recipe: CompressionRecipe, devices: list[str])
         torch.cuda.empty_cache()
         eval_devices = [f"cuda:{d}" for d in args.eval_devices.split(",")] if args.eval_devices else devices
         model, tokenizer, _ = load_compressed_moe(checkpoint, eval_devices)
-        record.update(_evaluate(model, tokenizer, eval_devices[0], args, name))
+        def partial(values: dict) -> None:
+            result.write_text(json.dumps({**record, **values}, indent=2) + "\n", encoding="utf-8")
+
+        record.update(_evaluate(model, tokenizer, eval_devices[0], args, name, partial))
     record["total_s"] = time.perf_counter() - start
     result.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     print(f"saved {result}", flush=True)
