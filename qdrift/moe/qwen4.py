@@ -75,6 +75,14 @@ def fake_quant(z: torch.Tensor, bits: int, grid: str) -> torch.Tensor:
     dequantized: the same quantizer the dense models' evaluation runs."""
     if bits >= 16:
         return z
+    if grid == "midtread":
+        # The same float32 operations as the reference path below (symmetric codes
+        # -qmax..qmax, scale = max|z| / qmax, round half to even): bit-identical, without
+        # the int8 round trip (tests/test_moe.py).
+        qmax = 2 ** (bits - 1) - 1
+        x = z.float()
+        scale = x.abs().amax(dim=-1, keepdim=True).clamp_min(1e-8) / qmax
+        return (torch.round(x / scale).clamp(-qmax, qmax) * scale).to(z.dtype)
     flat = z.reshape(-1, z.shape[-1])
     rows, cols = flat.shape
     codes, scales, group, offset = quantize_activations(flat, bits, grid, "token", None, 1.0)
@@ -148,6 +156,9 @@ class QMoE(nn.Module):
         self.a_grid = "midtread"
         self.tap: Callable[[torch.Tensor, torch.Tensor], None] | None = None
         self.rotated = False  # as HadamardLinear.rotated, for the routed experts
+        # Evaluation runs the routed experts as two grouped GEMMs (transformers' default
+        # kernel for this model); calibration keeps the per-expert loop of the compressions.
+        self.grouped = False
 
     def forward(self, hidden: torch.Tensor) -> torch.Tensor:
         shape = hidden.shape
@@ -169,6 +180,8 @@ class QMoE(nn.Module):
         return hadamard(a) if self.rotated else a
 
     def experts(self, zq: torch.Tensor, idx: torch.Tensor, weights: torch.Tensor) -> torch.Tensor:
+        if self.grouped:
+            return self._experts_grouped(zq, idx, weights)
         out = torch.zeros(zq.shape[0], self.down.shape[1], dtype=zq.dtype, device=zq.device)
         k = idx.shape[1]
         flat = idx.reshape(-1)
@@ -185,6 +198,30 @@ class QMoE(nn.Module):
             y = F.linear(a, self.down[e]) * weights[t, p, None]
             out.index_add_(0, t, y.to(out.dtype))
         return out
+
+
+def _grouped_mm(x: torch.Tensor, weight: torch.Tensor, offs: torch.Tensor) -> torch.Tensor:
+    """``x[rows of e] @ weight[e].T`` for every expert ``e`` (``offs``: cumulative row counts)."""
+    mm = getattr(F, "grouped_mm", None) or torch._grouped_mm
+    return mm(x, weight.transpose(-2, -1), offs=offs)
+
+
+def _experts_grouped(self, zq: torch.Tensor, idx: torch.Tensor, weights: torch.Tensor) -> torch.Tensor:
+    k = idx.shape[1]
+    flat = idx.reshape(-1)
+    order = torch.argsort(flat, stable=True)
+    offs = torch.cumsum(torch.bincount(flat, minlength=self.num_experts), dim=0).to(torch.int32)
+    tokens, slots = order // k, order % k
+    g, u = _grouped_mm(zq[tokens], self.gate_up, offs).chunk(2, dim=-1)
+    a = F.silu(g) * u
+    a = fake_quant(hadamard(a) if self.rotated else a, self.a_bits, self.a_grid)
+    y = _grouped_mm(a, self.down, offs) * weights[tokens, slots, None]
+    out = torch.zeros(zq.shape[0], self.down.shape[1], dtype=zq.dtype, device=zq.device)
+    out.index_add_(0, tokens, y.to(out.dtype))
+    return out
+
+
+QMoE._experts_grouped = _experts_grouped
 
 
 def attn_in(layer: nn.Module) -> list[tuple[str, HadamardLinear]]:

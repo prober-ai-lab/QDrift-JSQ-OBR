@@ -78,6 +78,8 @@ def load_compressed_moe(checkpoint: str | Path, devices: list[str], manifest_pat
         raise ValueError(f"checkpoint has {len(config['layers'])} layers, the model {loaded}")
     del tensors
     set_activation_bits(model, recipe.activation.bits, recipe.activation.grid)
+    for layer in model.model.layers:
+        layer.mlp.grouped = True
     place_on_devices(model, devices)
     model.config.use_cache = False
     return model, load_tokenizer(recipe.model, manifest_path), recipe

@@ -133,3 +133,30 @@ def test_on_device_rotates_the_copy_to_the_same_bits() -> None:
     move_block(layer, "cuda")
     rotate_block_(layer)
     assert torch.equal(layer(x, position_embeddings=position), transient)
+
+
+@torch.no_grad()
+def test_fast_midtread_quantizer_is_bit_identical() -> None:
+    from benchmark.kernels.lib.int8_linear import quantize_activations
+
+    torch.manual_seed(0)
+    z = (torch.randn(257, 512) * torch.rand(257, 1) * 5).to(torch.bfloat16)
+    z[0, :4] = torch.tensor([3.5, -3.5, 0.5, -7.0])  # ties and the extreme
+    codes, scales, _, offset = quantize_activations(z.reshape(-1, 512), 4, "midtread", "token", None, 1.0)
+    reference = ((codes.float() + offset) * scales.float().reshape(-1, 1)).to(z.dtype)
+    assert torch.equal(fake_quant(z, 4, "midtread"), reference)
+
+
+@torch.no_grad()
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+def test_grouped_experts_match_the_loop() -> None:
+    model = _tiny().to(torch.bfloat16).cuda()
+    wrap_model(model)
+    moe = model.model.layers[0].mlp
+    rotate_block_(model.model.layers[0])
+    moe.a_bits = 4
+    x = torch.randn(1, 64, 64, dtype=torch.bfloat16, device="cuda")
+    loop = moe(x)
+    moe.grouped = True
+    grouped = moe(x)
+    assert torch.allclose(grouped.float(), loop.float(), atol=2e-2, rtol=2e-2), float((grouped - loop).abs().max())

@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import time
+from dataclasses import replace
 
 import torch
 
@@ -39,6 +41,29 @@ def _evaluate(model, tokenizer, device: str, args: argparse.Namespace, label: st
     return record
 
 
+def _derive_from_a4(recipe: CompressionRecipe, checkpoint) -> None:
+    """A W4A16 checkpoint is the W4A4KV4 one of the same recipe: activation and KV-cache
+    bits never enter compression (activations stay full precision during calibration),
+    so the weights are identical and only the evaluation differs.  Hard-link the A4
+    tensors and write this recipe's sidecar."""
+    sibling = replace(
+        recipe,
+        activation=replace(recipe.activation, bits=4),
+        kv_cache=replace(recipe.kv_cache, k_bits=4, v_bits=4),
+    )
+    source = CHECKPOINTS_V2 / f"{run_name(sibling)}.safetensors"
+    config = json.loads(source.with_suffix(".json").read_text(encoding="utf-8"))
+    if CompressionRecipe.from_config(config).to_dict() != sibling.to_dict():
+        raise ValueError(f"{source} was not compressed with {run_name(sibling)}'s recipe")
+    if not checkpoint.exists():
+        os.link(source, checkpoint)
+    config.update(recipe.base_config())
+    config["derived_from"] = source.name
+    config["run"] = run_metadata(recipe, config["layers"])
+    checkpoint.with_suffix(".json").write_text(json.dumps(config) + "\n", encoding="utf-8")
+    print(f"derived {checkpoint.name} from {source.name}", flush=True)
+
+
 def run(args: argparse.Namespace, recipe: CompressionRecipe, devices: list[str]) -> int:
     name = run_name(recipe)
     checkpoint = CHECKPOINTS_V2 / f"{name}.safetensors"
@@ -47,7 +72,7 @@ def run(args: argparse.Namespace, recipe: CompressionRecipe, devices: list[str])
     start = time.perf_counter()
     if args.eval_only:
         if not sidecar.exists():
-            raise FileNotFoundError(sidecar)
+            _derive_from_a4(recipe, checkpoint)
         claim([result], args.overwrite)
         compress_s = None
     else:
