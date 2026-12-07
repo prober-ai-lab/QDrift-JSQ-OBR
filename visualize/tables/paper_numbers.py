@@ -68,6 +68,7 @@ Keys are ``/``-separated; ``<m>`` is a model id (``llama2-7b``, ``llama3.1-8b``,
     masks/<s>/<source>/{obr,qd,delta}                 mask sources (LLaMA-2-7B)
     backends/<s>/<backend>/{obr,asym,qd}              quantization backends (LLaMA-2-7B)
     moe/{done,ppl-wins,zs-wins}                     Qwen4-35B-A3B (MoE appendix): completed settings, QDrift wins
+    moe/{ppl-delta-min,ppl-delta-max,agree-min,agree-max}  QDrift's PPL change vs OBR (%), routing agreement (%)
 
 A known key whose result has not been measured yet is ``???`` (``T.PENDING``).  A range,
 count or mean is ``--`` until every run behind it has a result.
@@ -674,6 +675,13 @@ def moe_numbers(n: Numbers, runs) -> None:
     n["moe/done"] = str(len(pairs))
     n["moe/ppl-wins"] = str(sum(qd["ppl"]["wikitext2"] < obr["ppl"]["wikitext2"] for _, _, obr, qd in pairs))
     n["moe/zs-wins"] = str(sum(qd["zeroshot"]["avg"] > obr["zeroshot"]["avg"] for _, _, obr, qd in pairs))
+    deltas = [T.delta_vs_obr(qd, obr) for _, _, obr, qd in pairs]
+    n["moe/ppl-delta-min"] = f"{min(deltas):.1f}" if deltas else "--"
+    n["moe/ppl-delta-max"] = f"{max(deltas):.1f}" if deltas else "--"
+    # Per-block share of a token's full-precision experts the compressed path keeps (QDrift runs).
+    agree = [a for _, _, _, qd in pairs for a in (qd.get("moe") or {}).get("routing_agreement", [])]
+    n["moe/agree-min"] = f"{100 * min(agree):.0f}" if agree else "--"
+    n["moe/agree-max"] = f"{100 * max(agree):.0f}" if agree else "--"
 
 
 def collect() -> Numbers:
