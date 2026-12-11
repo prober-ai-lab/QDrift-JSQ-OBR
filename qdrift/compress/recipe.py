@@ -23,6 +23,8 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from qdrift.quant.quantize import FP4_BLOCK, GRIDS, INT_GRIDS, is_fp4
+
 DEFAULT_CLIP_RHOS: tuple[float, ...] = (0.85, 0.9, 0.95, 1.0)
 SPARSITY_VALUES: tuple[float, ...] = tuple(round(index / 10, 1) for index in range(10))
 PRUNING_CRITERIA: tuple[str, ...] = ("magnitude", "wanda", "sparsegpt")
@@ -99,10 +101,11 @@ class WeightQuantSpec:
     def validate(self) -> None:
         if not 1 <= self.bits <= 16:
             raise ValueError(f"weight bits must be in [1, 16], got {self.bits}")
-        if self.grid not in ("midrise", "midtread"):
+        if self.grid not in GRIDS:
             raise ValueError(f"unknown weight grid {self.grid}")
         if self.grid == "midtread" and self.bits < 2:
             raise ValueError("mid-tread weight grid requires at least 2 bits")
+        _check_fp4(self.grid, self.bits, self.granularity, "weight")
         if self.range not in ("full", "clip"):
             raise ValueError(f"unknown weight range {self.range}")
         if self.method not in ("rtn", "gptq"):
@@ -137,6 +140,17 @@ class WeightQuantSpec:
         )
 
 
+def _check_fp4(grid: str, bits: int, granularity: GranularitySpec, what: str) -> None:
+    """An FP4 format fixes the element width and the block size."""
+    if not is_fp4(grid):
+        return
+    block = FP4_BLOCK[grid]
+    if bits != 4:
+        raise ValueError(f"{grid} {what} quantization has 4-bit elements, got {bits}")
+    if granularity.kind != "group" or granularity.group_size != block:
+        raise ValueError(f"{grid} {what} quantization needs group granularity of {block}")
+
+
 @dataclass(frozen=True)
 class ActivationQuantSpec:
     """Activation quantization used by fake runtime evaluation."""
@@ -151,10 +165,12 @@ class ActivationQuantSpec:
     def validate(self) -> None:
         if not 1 <= self.bits <= 16:
             raise ValueError(f"activation bits must be in [1, 16], got {self.bits}")
-        if self.grid not in ("midrise", "midtread"):
+        if self.grid not in GRIDS:
             raise ValueError(f"unknown activation grid {self.grid}")
         if self.grid == "midtread" and self.bits < 2:
             raise ValueError("mid-tread activation grid requires at least 2 bits")
+        if self.bits < 16:
+            _check_fp4(self.grid, self.bits, self.granularity, "activation")
         if not 0.0 < self.clip_ratio <= 1.0:
             raise ValueError("activation clip_ratio must be in (0, 1]")
         self.granularity.validate("activation")
@@ -195,8 +211,8 @@ class KVQuantSpec:
             raise ValueError(f"k bits must be in [1, 16], got {self.k_bits}")
         if not 1 <= self.v_bits <= 16:
             raise ValueError(f"v bits must be in [1, 16], got {self.v_bits}")
-        if self.grid not in ("midrise", "midtread"):
-            raise ValueError(f"unknown KV grid {self.grid}")
+        if self.grid not in INT_GRIDS:
+            raise ValueError(f"unknown KV grid {self.grid} (the KV cache uses integer grids)")
         if self.grid == "midtread" and min(self.k_bits, self.v_bits) < 2:
             raise ValueError("mid-tread KV grid requires at least 2 bits")
         if not 0.0 < self.k_clip_ratio <= 1.0:
@@ -315,8 +331,9 @@ MIX_MODULES = {
     "mlp_in": ("mlp.gate_proj", "mlp.up_proj"),
     "mlp_out": ("mlp.down_proj",),
 }
-# Mixture-weight rules (``CompensationSpec.mix_rule``): ``auto`` (QDrift's default) or ``grid``.
-MIX_RULES = ("grid", "auto")
+# Mixture-weight rules (``CompensationSpec.mix_rule``): ``auto`` (QDrift's default), ``grid``,
+# or ``table`` (a fixed per-layer schedule; the alpha-specificity ablation).
+MIX_RULES = ("grid", "auto", "table")
 # ``auto``'s alpha rule, recorded in the config as part of the checkpoint id.
 AUTO_ALPHA = "newton-kl-v32c4+32wt2"
 _BLOCK_RE = re.compile(r"layers\.(\d+)\.")
@@ -349,7 +366,10 @@ class CompensationSpec:
     (docs/auto-derivation.md, Eq. 4); ``mix_asym`` is then ignored and
     ``mix_table`` holds the resulting ``(name, alpha)`` rows, filled by the
     pipeline, never by hand.  ``grid`` uses the global ``mix_asym`` (a constant
-    weight: the sweep, the ablations, and OBR as ``alpha = 0``).
+    weight: the sweep, the ablations, and OBR as ``alpha = 0``).  ``table`` is an
+    ablation only: it replays a fixed per-layer schedule ``mix_table`` given by the
+    caller (e.g. ``auto``'s weights averaged or permuted across layers), named
+    ``mix_label`` in the run name.
 
     ``stages = 1`` (the quantization-backend ablation) keeps only the pruning
     compensation and then quantizes every retained weight with
@@ -366,6 +386,7 @@ class CompensationSpec:
     mix_modules: str = "all"
     mix_rule: str = "grid"
     mix_table: tuple[tuple[str, float], ...] = ()
+    mix_label: str = ""
     stages: int = 2
 
     def validate(self) -> None:
@@ -396,6 +417,11 @@ class CompensationSpec:
                 raise ValueError(f"--mix-rule {self.mix_rule} needs --comp drift")
             if not (self.is_default_mix() and self.is_global_mix()):
                 raise ValueError(f"--mix-rule {self.mix_rule} derives the weights; do not set --mix-asym/--mix-blocks/--mix-modules")
+        if self.mix_rule == "table":
+            if not self.mix_table or not re.fullmatch(r"[A-Za-z0-9.]+", self.mix_label):
+                raise ValueError("--mix-rule table needs a schedule and an alphanumeric label")
+            if any(not 0.0 <= row[1] <= 1.0 for row in self.mix_table):
+                raise ValueError("table weights must be in [0, 1]")
 
     def is_default_mix(self) -> bool:
         """The default weight (``alpha = 1``)."""
@@ -436,6 +462,8 @@ class CompensationSpec:
         ``-L{first}-{last}`` / ``-M{modules}`` for a localized mixture."""
         if self.method != "drift":
             return ""
+        if self.mix_rule == "table":
+            return f"-table-{self.mix_label}"
         if self.mix_rule != "grid":
             return f"-{self.mix_rule}"
         tag = "" if self.is_default_mix() else f"-a{self.mix_asym:g}"
@@ -464,10 +492,14 @@ class CompensationSpec:
         if self.mix_modules != "all":
             data["mix_modules"] = self.mix_modules
         # The grid rule stays implicit so the ids of the grid checkpoints do not change.
-        if self.mix_rule != "grid":
+        if self.mix_rule == "auto":
             data["mix_rule"] = self.mix_rule
             # Part of the checkpoint id.
             data["mix_alpha"] = AUTO_ALPHA
+        elif self.mix_rule == "table":
+            data["mix_rule"] = self.mix_rule
+            data["mix_label"] = self.mix_label
+            data["mix_table"] = [[name, alpha] for name, alpha in self.mix_table]
         # Two stages stay implicit so the ids of existing checkpoints do not change.
         if self.stages != 2:
             data["stages"] = self.stages
@@ -487,6 +519,8 @@ class CompensationSpec:
             ),
             mix_modules=str(data.get("mix_modules", "all")),
             mix_rule=str(data.get("mix_rule", "grid")),
+            mix_table=tuple((str(n), float(a)) for n, a in data.get("mix_table", ())),
+            mix_label=str(data.get("mix_label", "")),
             stages=int(data.get("stages", 2)),
         )
 
@@ -607,7 +641,11 @@ class CompressionRecipe:
                 gptq_alpha=0.5,
                 gptq_blocksize=128,
             ),
-            activation=replace(self.activation, grid="midtread", clip_ratio=1.0),
+            activation=replace(
+                self.activation,
+                grid=self.weight.grid if is_fp4(self.weight.grid) else "midtread",
+                clip_ratio=1.0,
+            ),
             kv_cache=replace(
                 self.kv_cache,
                 grid="midtread",
@@ -648,7 +686,7 @@ class CompressionRecipe:
             f"a{self.activation.bits}"
             f"{self._kv_bits_tag()}"
         )
-        grid = "mr" if self.weight.grid == "midrise" else "mt"
+        grid = {"midrise": "mr", "mxfp4": "mx", "nvfp4": "nv"}.get(self.weight.grid, "mt")
         range_tag = "rf" if self.weight.range == "full" else "rc"
         parts = [
             self._criterion_tag(),

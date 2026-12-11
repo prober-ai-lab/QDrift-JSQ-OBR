@@ -57,6 +57,12 @@ def pattern_tag(recipe: CompressionRecipe) -> str:
     return tag
 
 
+def format_tag(recipe: CompressionRecipe) -> str:
+    """``-mxfp4`` / ``-nvfp4`` for the FP4 formats, empty for integer grids."""
+    grid = recipe.weight.grid
+    return f"-{grid}" if grid in ("mxfp4", "nvfp4") else ""
+
+
 def calibration_tag(recipe: CompressionRecipe) -> str:
     """``qdrift`` / ``seq`` / ``nocomp``; QDrift's non-default mixture weights
     is appended as ``-a{alpha}`` (``qdrift-a0`` is OBR's objective)."""
@@ -86,7 +92,7 @@ def run_name(recipe: CompressionRecipe) -> str:
         [
             recipe.model,
             recipe.compensation.mechanism_tag(),
-            f"w{recipe.weight.bits}a{recipe.activation.bits}",
+            f"w{recipe.weight.bits}a{recipe.activation.bits}{format_tag(recipe)}",
             pattern_tag(recipe),
             *mask,
             *quant,

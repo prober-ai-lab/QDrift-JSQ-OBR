@@ -56,7 +56,8 @@ TAG_RE = re.compile(r"^qdrift-a(?P<alpha>[0-9.]+)$")
 AUTO_TAG = "qdrift-auto"
 
 # Display names for the bit-width tag of a setting.
-BITS_LABEL = {"W4A4": "W4A4KV4", "W4A16": "W4A16", "W2A16": "W2A16 g128"}
+BITS_LABEL = {"W4A4": "W4A4KV4", "W4A16": "W4A16", "W2A16": "W2A16 g128",
+              "W4A4-mxfp4": "MXFP4 W4A4", "W4A4-nvfp4": "NVFP4 W4A4"}
 
 _STANDALONE = r"""\documentclass[border=6pt]{standalone}
 \usepackage{booktabs}
@@ -91,6 +92,14 @@ def calib_key(record: dict) -> str | None:
     return f"{size}wa" if size and dataset == "wt2-alpaca" else size
 
 
+def bits_key(record: dict) -> str:
+    """``W4A4`` etc.; FP4 formats append theirs (``W4A4-nvfp4``) so they never mix
+    with the integer rows of the same bit widths."""
+    grid = (((record.get("config") or {}).get("weight") or {}).get("grid"))
+    fmt = f"-{grid}" if grid in ("mxfp4", "nvfp4") else ""
+    return f"W{record['wbits']}A{record['abits']}{fmt}"
+
+
 def load_runs(folder: Path | str = RESULTS_V2) -> dict[tuple, dict[str, dict]]:
     """Group v2 records by ``(model, bits, pattern, calib)`` -> ``{tag: record}``,
     with ``calib`` from :func:`calib_key`.
@@ -111,7 +120,7 @@ def load_runs(folder: Path | str = RESULTS_V2) -> dict[tuple, dict[str, dict]]:
             continue
         key = (
             record.get("model"),
-            f"W{record['wbits']}A{record['abits']}",
+            bits_key(record),
             record["pattern"],
             calib_key(record),
         )

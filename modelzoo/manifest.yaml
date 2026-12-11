@@ -34,3 +34,13 @@ models:
     revision: main
     local_path: modelzoo/qwen4-35b-a3b
     dtype: bfloat16
+  mistral-7b:
+    hf_id: mistralai/Mistral-7B-v0.3
+    revision: main
+    local_path: modelzoo/mistral-7b
+    dtype: float16
+  qwen3-8b:
+    hf_id: Qwen/Qwen3-8B-Base
+    revision: main
+    local_path: modelzoo/qwen3-8b
+    dtype: float16

@@ -114,4 +114,4 @@ def rtn_quantize(
         The integer codes and the dequantized weight matrix.
     """
     codes = quantize(weight, scale, qparams, grid)
-    return codes, dequantize(codes, scale, qparams)
+    return codes, dequantize(codes, scale, qparams, grid)

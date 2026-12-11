@@ -35,7 +35,8 @@ import json
 
 import tablekit as T
 
-MODEL_DISP = {"llama2-7b": "LLaMA-2-7B", "llama3.1-8b": "LLaMA-3.1-8B", "llama2-13b": "LLaMA-2-13B"}
+MODEL_DISP = {"llama2-7b": "LLaMA-2-7B", "llama3.1-8b": "LLaMA-3.1-8B", "llama2-13b": "LLaMA-2-13B",
+              "mistral-7b": "Mistral-7B", "qwen3-8b": "Qwen3-8B"}
 SPARSITY_DISP = {"s50": r"50\%", "s60": r"60\%", "s70": r"70\%"}
 # QDrift's calibration and that of every objective ablation (``T.QD_CALIB``); the headline
 # OBR rows use OBR's own WikiText-2 protocol (``T.OBR_CALIB``, via ``T.head_pair``).
@@ -731,6 +732,126 @@ def calibration_ablation(runs) -> tuple[str, str]:
     return "calibration_ablation", _render("l" + "c" * 8, header, [rows])
 
 
+# --------------------------------------------------------------------------- #
+# Generalization -- other dense families and FP4 formats (seed 42)
+# --------------------------------------------------------------------------- #
+FAMILY_SPEC = [
+    (model, bits, pattern)
+    for model in ("mistral-7b", "qwen3-8b")
+    for bits, pattern in (("W4A4", "s50"), ("W4A4", "s70"), ("W4A4", "4to8p-obs"), ("W2A16", "s50"))
+]
+FP4_SPEC = [
+    (model, f"W4A4-{fmt}", pattern)
+    for model, patterns in (("llama2-7b", ("s50", "s70", "4to8p-obs")), ("llama3.1-8b", ("s50",)))
+    for fmt in ("mxfp4", "nvfp4")
+    for pattern in patterns
+]
+
+
+def _zs_cell(record: dict | None, bold: bool = False) -> str:
+    if record is None or not record.get("zeroshot"):
+        return T.PENDING
+    return _bold_if(f"{float(record['zeroshot']['avg']):.1f}", bold)
+
+
+def _three_way(runs, spec, sparsity_col: bool = True) -> list[list[str]]:
+    """Rows of OBR (own protocol), OBR (mixed) and QDrift (mixed): test (val) PPL with
+    QDrift's change against OBR on the mixed set, then the zero-shot averages; bold marks
+    the best PPL and the best zero-shot average of the row."""
+    blocks: dict[str, list[str]] = {}
+    for model, bits, pattern in spec:
+        obr, qd = T.head_pair(runs, model, bits, pattern)
+        obr_mix = runs.get((model, bits, pattern, MIX), {}).get("seq")
+        records = [obr, obr_mix, qd]
+        pairwise = pattern.startswith("4to8")
+        setting = T.BITS_LABEL[bits] + (" pairwise 4:8" if pairwise else f" {SPARSITY_DISP[pattern]}")
+        if any(r is None for r in records):
+            print(f"  pending row {model} {bits} {pattern}")
+            ppl = [T.ppl_cell(r) for r in records]
+        else:
+            best = min(records, key=lambda r: r["ppl"]["wikitext2"])
+            ppl = [_bold_if(T.ppl_cell(obr), obr is best),
+                   _bold_if(T.ppl_cell(obr_mix), obr_mix is best),
+                   T.qdrift_cell(qd, obr_mix, bold=qd is best)]
+        done = [r for r in records if r is not None and r.get("zeroshot")]
+        top = max(done, key=lambda r: r["zeroshot"]["avg"]) if len(done) == 3 else None
+        zs = [_zs_cell(r, r is top) for r in records]
+        blocks.setdefault(model, []).append(" & ".join([MODEL_DISP[model], setting, *ppl, *zs]))
+    return list(blocks.values())
+
+
+_THREE_WAY_HEADER = (r" & & \multicolumn{3}{c}{WikiText-2 test (val) PPL $\downarrow$} "
+                     r"& \multicolumn{3}{c}{Zero-shot avg. (\%) $\uparrow$} \\" "\n"
+                     r"\cmidrule(lr){3-5}\cmidrule(lr){6-8}" "\n"
+                     r" & & \multicolumn{2}{c}{OBR} & QDrift & \multicolumn{2}{c}{OBR} & QDrift \\" "\n"
+                     r"\cmidrule(lr){3-4}\cmidrule(lr){5-5}\cmidrule(lr){6-7}\cmidrule(lr){8-8}" "\n"
+                     r"Model & Setting & own & mixed & mixed & own & mixed & mixed")
+
+
+def other_families(runs) -> tuple[str, str]:
+    """Mistral-7B and Qwen3-8B at four representative settings, on the main protocol."""
+    return "other_families", _render("llcccccc", _THREE_WAY_HEADER, _three_way(runs, FAMILY_SPEC))
+
+
+def fp4_results(runs) -> tuple[str, str]:
+    """MXFP4 (blocks of 32, E8M0 scales) and NVFP4 (blocks of 16, E4M3 scales) weights and
+    activations, KV cache in FP16, simulated (dequantized FP16 GEMM), on the main protocol."""
+    return "fp4_results", _render("llcccccc", _THREE_WAY_HEADER, _three_way(runs, FP4_SPEC))
+
+
+# --------------------------------------------------------------------------- #
+# Alpha specificity -- auto's per-group weights replayed without their placement
+# --------------------------------------------------------------------------- #
+SPEC_SETTINGS = (("W4A4", "s50"), ("W4A4", "s70"), ("W4A4", "4to8p-obs"), ("W2A16", "s50"))
+SPEC_RUN = {("W4A4", "s50"): "w4a4_s50", ("W4A4", "s70"): "w4a4_s70",
+            ("W4A4", "4to8p-obs"): "w4a4_4to8p-obs", ("W2A16", "s50"): "w2a16_s50"}
+SPEC_ROWS = (("flat", "Flat: mean $\\alpha_g$ everywhere"),
+             ("type", "Per layer type, mean over depth"),
+             ("depth", "Per block, mean over types"),
+             ("shuffle", "Permuted across groups"))
+
+
+def spec_record(bits: str, pattern: str, label: str) -> dict | None:
+    path = T.RESULTS_V2 / f"llama2-7b_obr_{SPEC_RUN[(bits, pattern)]}_c{MIX}_qdrift-table-{label}_seed42.json"
+    if not path.exists():
+        return None
+    record = json.loads(path.read_text(encoding="utf-8"))
+    return record if (record.get("ppl") or {}).get("wikitext2") else None
+
+
+def alpha_specificity(runs) -> tuple[str, str]:
+    """LLaMA-2-7B, mixed set: test PPL of OBR, the validation-tuned global alpha, auto's
+    per-group weights with their placement removed in four ways (each keeps the mean over
+    groups), and QDrift itself; the delta is against QDrift."""
+    cols = []
+    for bits, pattern in SPEC_SETTINGS:
+        tags = runs.get(("llama2-7b", bits, pattern, MIX), {})
+        grid = T.select(tags)[2] if _grid_complete(tags) else None
+        cols.append((bits, pattern, tags.get("seq"), grid, tags.get(T.AUTO_TAG)))
+
+    def cell(record, qd):
+        if record is None:
+            return T.PENDING
+        text = f"{record['ppl']['wikitext2']:.2f}"
+        if qd is None or record is qd:
+            return text
+        return text + f"$_{{({T.delta_vs_obr(record, qd):+.0f}\\%)}}$"
+
+    rows = [" & ".join(["OBR ($\\alpha=0$)", *[cell(c[2], c[4]) for c in cols]])]
+    grid_cells = []
+    for c in cols:
+        if c[3] is None:
+            grid_cells.append(T.PENDING)
+        else:
+            grid_cells.append(cell(c[3], c[4]) + f" @{T.alpha_of(c[3]['calibration']):g}")
+    rows.append(" & ".join(["Best global $\\alpha$ (val.-tuned grid)", *grid_cells]))
+    for label, text in SPEC_ROWS:
+        rows.append(" & ".join([text, *[cell(spec_record(b, p, label), c[4]) for (b, p), c in zip(SPEC_SETTINGS, cols)]]))
+    rows.append(" & ".join(["QDrift (per-group $\\alpha_g$)", *[cell(c[4], c[4]) for c in cols]]))
+    header = "Weights & " + " & ".join(_setting_label(b, p) for b, p in SPEC_SETTINGS)
+    return "alpha_specificity", _render("l" + "c" * len(SPEC_SETTINGS), header, [rows[:2], rows[2:-1], rows[-1:]])
+
+
 BUILDERS = {
     "mask_sources": mask_sources,
     "quant_backends_s70": quant_backends_s70,
@@ -748,6 +869,9 @@ BUILDERS = {
     "zeroshot_full": zeroshot_full,
     "calibration_ablation": calibration_ablation,
     "moe_results": moe_results,
+    "other_families": other_families,
+    "fp4_results": fp4_results,
+    "alpha_specificity": alpha_specificity,
 }
 
 

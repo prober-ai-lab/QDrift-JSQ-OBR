@@ -18,6 +18,7 @@ from benchmark.eval.evaluation import (
 )
 from qdrift.compress.pipeline import compress, compress_regimes, parse_devices
 from qdrift.moe import is_moe
+from qdrift.quant.quantize import GRIDS, INT_GRIDS
 from qdrift.compress.recipe import (
     MASK_SELECT,
     PRUNING_CRITERIA,
@@ -77,8 +78,8 @@ def _add_recipe_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--w-group-size", "--group-size", dest="w_group_size", type=int, default=128)
     parser.add_argument("--a-gran", choices=("tensor", "token", "group"), default="token")
     parser.add_argument("--kv-gran", choices=("tensor", "token", "group"), default="token")
-    parser.add_argument("--grid", choices=("midrise", "midtread"), default="midtread", help="grid for weights, and for activations/KV unless --a-grid/--kv-grid is given")
-    parser.add_argument("--a-grid", choices=("midrise", "midtread"), default=None, help="activation grid (default: --grid)")
+    parser.add_argument("--grid", choices=GRIDS, default="midtread", help="grid for weights, and for activations/KV unless --a-grid/--kv-grid is given")
+    parser.add_argument("--a-grid", choices=GRIDS, default=None, help="activation grid (default: --grid)")
     parser.add_argument("--kv-grid", choices=("midrise", "midtread"), default=None, help="KV-cache grid (default: --grid)")
     parser.add_argument("--range", choices=("full", "clip"), default="clip")
     parser.add_argument("--quant", choices=("rtn", "gptq"), default="gptq")
@@ -86,7 +87,9 @@ def _add_recipe_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--mix-asym", type=float, default=None, help="drift, --mix-rule grid: weight alpha of the asymmetric target E||W_hat X_hat - W X||^2; the symmetric target gets 1 - alpha (default 1 = the pure asymmetric target; 0 = OBR)")
     parser.add_argument("--mix-blocks", type=_block_range, default=None, help="drift, --mix-rule grid: apply the drift correction only to decoder blocks FIRST-LAST (inclusive); OBR (alpha = 0) elsewhere. Localization ablation")
     parser.add_argument("--mix-modules", choices=("all", "attn", "mlp_in", "mlp_out"), default="all", help="drift, --mix-rule grid: apply the drift correction only to attn (q/k/v/o), mlp_in (gate/up) or mlp_out (down); OBR (alpha = 0) elsewhere")
-    parser.add_argument("--mix-rule", choices=("auto", "grid"), default=None, help="drift: auto (default) = per layer group, alpha = one Gauss-Newton step of the KL to the full-precision model on held-out C4 + WikiText-2 train text along the dense drift correction, through the full-precision later blocks, clipped to [0, 1] (docs/auto-derivation.md); grid = one global --mix-asym weight (the sweep and the ablations; --mix-asym 0 = OBR)")
+    parser.add_argument("--mix-rule", choices=("auto", "grid", "table"), default=None, help="drift: auto (default) = per layer group, alpha = one Gauss-Newton step of the KL to the full-precision model on held-out C4 + WikiText-2 train text along the dense drift correction, through the full-precision later blocks, clipped to [0, 1] (docs/auto-derivation.md); grid = one global --mix-asym weight (the sweep and the ablations; --mix-asym 0 = OBR)")
+    parser.add_argument("--mix-table", default=None, help="drift, --mix-rule table (ablation only): JSON file {layer name: alpha} replayed as a fixed per-layer schedule")
+    parser.add_argument("--mix-label", default="", help="drift, --mix-rule table: the schedule's name in the run name (qdrift-table-<label>)")
     parser.add_argument("--comp-stages", type=int, choices=(1, 2), default=2, help="2 (default) = OBR's two-stage solve; 1 = pruning compensation only, then --quant on every retained weight (the quantization-backend ablation: rtn = plain rounding, gptq = GPTQ everywhere)")
     parser.add_argument("--rotation", choices=("hadamard", "none"), default="hadamard", help="hadamard=fast global Hadamard; none=identity")
     parser.add_argument("--nsamples", type=int, default=128)
@@ -146,11 +149,19 @@ def _mixture(args: argparse.Namespace) -> dict:
     rule = args.mix_rule or ("auto" if args.comp == "drift" else "grid")
     if rule != "grid" and explicit:
         raise SystemExit("--mix-asym/--mix-blocks/--mix-modules need --mix-rule grid")
+    if (rule == "table") != (args.mix_table is not None):
+        raise SystemExit("--mix-table goes with --mix-rule table")
+    table: tuple[tuple[str, float], ...] = ()
+    if args.mix_table is not None:
+        with open(args.mix_table, encoding="utf-8") as handle:
+            table = tuple((str(n), float(a)) for n, a in json.load(handle).items())
     return {
         "mix_asym": 1.0 if args.mix_asym is None else args.mix_asym,
         "mix_blocks": args.mix_blocks,
         "mix_modules": args.mix_modules,
         "mix_rule": rule,
+        "mix_table": table,
+        "mix_label": args.mix_label,
     }
 
 
@@ -175,7 +186,7 @@ def _build_recipe(args: argparse.Namespace) -> CompressionRecipe:
             k_bits=args.kv_bits,
             v_bits=args.kv_bits,
             granularity=_granularity(args.kv_gran, group),
-            grid=args.kv_grid or args.grid,
+            grid=args.kv_grid or (args.grid if args.grid in INT_GRIDS else "midtread"),
             k_clip_ratio=1.0,
             v_clip_ratio=1.0,
         ),

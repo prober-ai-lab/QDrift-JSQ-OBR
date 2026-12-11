@@ -317,7 +317,7 @@ def dequantize_checkpoint_weight(
             cols,
         )
     qparams = qrange(code_bits, code_grid)
-    weight = dequantize(codes, expanded, qparams)
+    weight = dequantize(codes, expanded, qparams, code_grid)
     if mask is not None:
         weight = weight * mask
     return weight

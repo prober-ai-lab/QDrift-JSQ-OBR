@@ -71,7 +71,7 @@ from qdrift.prune.mask import mask_from_score
 from qdrift.prune.select import obs_mask
 from qdrift.quant.gptq import gptq_quantize, rtn_quantize
 from qdrift.quant.pack import pack_codes
-from qdrift.quant.quantize import dequantize, qrange
+from qdrift.quant.quantize import dequantize, is_fp4, qrange
 from qdrift.quant.scale import compute_scale
 
 __all__ = [
@@ -102,6 +102,12 @@ def _mix(recipe: CompressionRecipe, names: str | list[str] | None) -> float:
     if len(mixes) != 1:
         raise ValueError(f"layers sharing one input get different weights: {names}")
     return mixes.pop()
+
+
+def _scale_dtype(recipe: CompressionRecipe) -> torch.dtype:
+    """Stored weight-scale dtype: FP16, or FP32 for FP4 formats, whose NVFP4
+    block scales (E4M3 times an FP32 tensor scale) FP16 cannot hold exactly."""
+    return torch.float32 if is_fp4(recipe.weight.grid) else torch.float16
 
 
 def _dual_path(recipe: CompressionRecipe) -> bool:
@@ -245,6 +251,31 @@ def _newton_alpha(
     raw = grad / curv if curv > 0.0 else 0.0
     alpha = min(max(raw, 0.0), 1.0)
     info["alpha_raw"] = raw
+    probe = os.environ.get("QDRIFT_KL_PROBE")
+    if probe:
+        # Diagnostic only (minitests/alpha_specificity.py): the exact held-out KL
+        # at the listed weights, the group's layers set to W + a delta and every
+        # other weight as in the current state.  The chosen alpha is unchanged.
+        curve = {}
+        for a in (float(item) for item in probe.split(",")):
+            set_weights({
+                name: (dense[name].float() + a * (shifted[name].float() - dense[name].float())).to(dense[name].dtype)
+                for name in names
+            })
+            states = _through(model, blocks, heldout.hidden, heldout.kwargs, device)
+            total, tokens, sequence = 0.0, 0, 0
+            for state in states:
+                for r in range(state.shape[0]):
+                    logp = torch.log_softmax(head(norm(state[r : r + 1])).float()[0], dim=-1)
+                    ref = reference[sequence].to(device=device, dtype=torch.float32)
+                    total += float((ref.exp() * (ref - logp)).sum(dtype=torch.float64))
+                    tokens += int(logp.shape[0])
+                    sequence += 1
+                    del logp, ref
+            del states
+            curve[f"{a:g}"] = total / max(tokens, 1)
+        set_weights(dense)
+        info["kl_probe"] = curve
     return alpha, info
 
 
@@ -538,10 +569,10 @@ def _quantize_layer(
             )
             tensors["weight_packed"] = packed.contiguous()
             tensors["weight_scale"] = (
-                retained_scale.scale_compact.to(torch.float16).cpu().contiguous()
+                retained_scale.scale_compact.to(_scale_dtype(recipe)).cpu().contiguous()
             )
             tensors["weight_clip_rho"] = (
-                retained_scale.rho_compact.to(torch.float16).cpu().contiguous()
+                retained_scale.rho_compact.to(_scale_dtype(recipe)).cpu().contiguous()
             )
             stored_scale_shape = list(retained_scale.scale_compact.shape)
         else:
@@ -565,10 +596,10 @@ def _quantize_layer(
                 dtype=torch.int32,
             )
             tensors["weight_kept_scale"] = (
-                retained_scale.scale_compact.to(torch.float16).cpu().contiguous()
+                retained_scale.scale_compact.to(_scale_dtype(recipe)).cpu().contiguous()
             )
             tensors["weight_kept_rho"] = (
-                retained_scale.rho_compact.to(torch.float16).cpu().contiguous()
+                retained_scale.rho_compact.to(_scale_dtype(recipe)).cpu().contiguous()
             )
             stored_scale_shape = list(retained_scale.scale_compact.shape)
     elif recipe.weight.method == "gptq":
@@ -596,7 +627,7 @@ def _quantize_layer(
             alpha=gptq_alpha,
             damp=0.0,
         )
-        dequant_full = dequantize(codes_full, full_scale.scale, qparams) * mask
+        dequant_full = dequantize(codes_full, full_scale.scale, qparams, recipe.weight.grid) * mask
         rotated = dequant_full
         value_layout = "full"
         scale_layout = "original"
@@ -606,10 +637,10 @@ def _quantize_layer(
         )
         tensors["weight_packed"] = packed.contiguous()
         tensors["weight_scale"] = (
-            full_scale.scale_compact.to(torch.float16).cpu().contiguous()
+            full_scale.scale_compact.to(_scale_dtype(recipe)).cpu().contiguous()
         )
         tensors["weight_clip_rho"] = (
-            full_scale.rho_compact.to(torch.float16).cpu().contiguous()
+            full_scale.rho_compact.to(_scale_dtype(recipe)).cpu().contiguous()
         )
         stored_scale_shape = list(full_scale.scale_compact.shape)
     else:
@@ -1024,7 +1055,7 @@ def compress(
 
         results: list[LayerResult] = []
         names = list(group.names)
-        if recipe.compensation.mix_rule != "grid":
+        if recipe.compensation.mix_rule == "auto":
             block = _capture_block(group.capture)
             if block is None:
                 raise ValueError(f"no decoder block index in {group.capture}")
@@ -1321,7 +1352,7 @@ def compress(
         "bit_order": "lsb_first",
         "code_encoding": code_encoding,
         "code_bits": recipe.weight.bits,
-        "scale_dtype": "float16",
+        "scale_dtype": "float32" if is_fp4(recipe.weight.grid) else "float16",
         "value_layout": value_layout,
         "scale_layout": scale_layout,
     }

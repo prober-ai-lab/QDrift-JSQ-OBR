@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 import torch
 
-from qdrift.quant.quantize import fake_quantize, qrange
+from qdrift.quant.quantize import fake_quantize, fp4_scale, is_fp4, qrange
 
 MSE_CLIP_GRID = 100
 MSE_CLIP_MAXSHRINK = 0.8
@@ -125,10 +125,14 @@ def search_clip(
     mse_clip: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Choose the clip ratio with the lowest reconstruction error."""
+    if is_fp4(grid) and granularity != "group":
+        raise ValueError(f"{grid} scales blocks: use group granularity")
     if mse_clip and granularity in ("channel", "token", "tensor"):
         return _mse_clip_channel(x, bits, grid, granularity, axis)
     qparams = qrange(bits, grid)
     amax = reduce_amax(x, granularity, group_size, axis)
+    # NVFP4's second-level FP32 scale covers the whole tensor.
+    tensor_amax = x.abs().max() if grid == "nvfp4" else None
     best_scale = torch.ones_like(x if amax.ndim == x.ndim else amax)
     best_rho = torch.zeros_like(best_scale)
 
@@ -151,7 +155,10 @@ def search_clip(
         best_mse = torch.full_like(best_scale, float("inf"))
 
     for rho in rhos:
-        scale = scale_from_amax(amax, qparams, rho)
+        if is_fp4(grid):
+            scale = fp4_scale(amax * rho, grid, tensor_amax).to(x.dtype)
+        else:
+            scale = scale_from_amax(amax, qparams, rho)
         fake = fake_quantize(x, scale, qparams, grid)
         if use_group:
             fg = torch.nn.functional.pad(fake, (0, padding)) if padding else fake

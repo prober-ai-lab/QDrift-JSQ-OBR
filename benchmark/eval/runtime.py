@@ -38,6 +38,7 @@ from qdrift.models.rotation import (
     rotate_model,
 )
 from qdrift.quant.pack import pack_codes, unpack_codes
+from qdrift.quant.quantize import fp4_fake_quantize_rows, is_fp4
 from qdrift.quant.scale import expand_scale
 
 __all__ = [
@@ -110,6 +111,9 @@ class LayerCase:
     quarot_weight: QuarotInt4Weight | object | None = None
     marlin_weight: object | None = None
     kernel: str = "fp16_dense"
+    # FP4 formats have no kernel on the evaluation GPUs: the dequantized
+    # weight runs in FP16 on activations fake-quantized to this format.
+    fp4_activation: str | None = None
 
 
 def _unpack_mask(mask: torch.Tensor, width: int) -> torch.Tensor:
@@ -178,20 +182,24 @@ def make_layer_case(
             out_features,
             kept,
         )
+        scale_dtype = torch.float32 if is_fp4(recipe.weight.grid) else torch.float16
         scale_full = torch.ones(
             out_features,
             in_features,
             device=device,
-            dtype=torch.float16,
+            dtype=scale_dtype,
         )
-        scale_full[mask_bool] = kept_scale.reshape(-1).to(torch.float16)
+        scale_full[mask_bool] = kept_scale.reshape(-1).to(scale_dtype)
         scales = scale_full
         scale_group_size = 1
     else:
         packed = tensors[f"{name}.weight_packed"].to(device)
         scales = _prepare_scales(
             config,
-            tensors[f"{name}.weight_scale"].to(device=device, dtype=torch.float16),
+            tensors[f"{name}.weight_scale"].to(
+                device=device,
+                dtype=torch.float32 if is_fp4(recipe.weight.grid) else torch.float16,
+            ),
             out_features,
         )
     return LayerCase(
@@ -291,6 +299,8 @@ def make_regime_case(
             recipe,
             prune=replace(recipe.prune, structure=str(layer_structure)),
         )
+    if is_fp4(recipe.weight.grid):
+        return _fp4_case(case, recipe, regime)
     # Hardware sparse Tensor Cores consume 2:4 data at pair granularity.
     # 2:4_pairwise is the legal INT4 sparse pattern; the arbitrary 2:4/4:8
     # OBR masks stay on the dense INT4/INT8 path.
@@ -433,6 +443,30 @@ def make_regime_case(
     return case
 
 
+def _fp4_case(case: LayerCase, recipe: CompressionRecipe, regime: str) -> LayerCase:
+    """Simulated FP4 layer: the exactly dequantized weight in FP16, and the
+    activation format to fake-quantize its input with (None at A16)."""
+    mask_bool = _unpack_mask(case.mask, case.in_features) if regime == "joint" else None
+    granularity = recipe.weight.granularity
+    case.fp16_weight = dequantize_checkpoint_weight(
+        recipe.weight.bits,
+        recipe.weight.grid,
+        case.packed,
+        case.scales,
+        (case.out_features, case.in_features),
+        int(granularity.group_size or case.in_features),
+        granularity.kind,
+        mask_bool,
+    ).to(torch.float16)
+    if recipe.activation.bits < 16:
+        case.fp4_activation = recipe.activation.grid
+    case.kernel = f"{recipe.weight.grid}_simulated"
+    case.packed = torch.empty(0, device=case.fp16_weight.device, dtype=torch.uint8)
+    case.scales = torch.empty(0, device=case.fp16_weight.device, dtype=torch.float16)
+    case.mask = None
+    return case
+
+
 def run_regime_recipe(
     recipe: CompressionRecipe,
     case: LayerCase,
@@ -445,6 +479,9 @@ def run_regime_recipe(
             raise ValueError(f"{case.name} has no fp16 weight")
         return torch.nn.functional.linear(x, case.fp16_weight)
     if regime in ("quant", "joint"):
+        if case.fp4_activation is not None:
+            x = fp4_fake_quantize_rows(x, case.fp4_activation)
+            return torch.nn.functional.linear(x, case.fp16_weight)
         if case.marlin_weight is not None:
             return case.marlin_weight.forward(x)
         if case.quarot_weight is not None:
