@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import contextlib
+import gc
 import json
 import platform
 from dataclasses import dataclass, replace
@@ -655,6 +656,12 @@ def load_runtime_model(
         setattr(modules[parent_name], child_name, replacement)
         modules[name] = replacement
         del original
+        if shard:
+            # accelerate's dispatch hooks bind ``forward`` to the module, a reference
+            # cycle that keeps the replaced fp16 weight alive until the next garbage
+            # collection; on a sharded 13B model that doubles each card's peak memory.
+            gc.collect()
+            torch.cuda.empty_cache()
 
     del modules
     if recipe.rotation.mode != "none":

@@ -6,6 +6,7 @@ WikiText-2 + Alpaca mixed calibration set of MGAA (``--calib-data wt2-alpaca``, 
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import random
@@ -34,7 +35,12 @@ CALIBRATION_DATASET = "wikitext2"
 # ``wikitext2`` (test) is the reported PPL, following the GPTQ / OBR / QuaRot
 # convention; ``wikitext2_val`` (validation) is for design decisions, so the
 # test split is not tuned on.
-PPL_DATASETS = ("wikitext2", "wikitext2_val")
+PPL_DATASETS = ("wikitext2", "wikitext2_val", "c4")
+# C4 perplexity, the GPTQ protocol: allenai/c4 en validation shard 0, the first 1100
+# documents joined by spaces, the first 256 x 2048 tokens (data/c4val, offline copy).
+C4_VAL_PATH = Path(__file__).resolve().parents[2] / "data" / "c4val" / "c4-validation.00000-of-00008.json.gz"
+C4_VAL_DOCS = 1100
+C4_VAL_CHUNKS = 256
 PPL_SPLITS = {"wikitext2": "test", "wikitext2_val": "validation"}
 # ``auto``'s held-out C4 text: a fixed slice of C4 ``en`` *train*
 # (allenai/c4, streamed, the first 2000 documents, no shuffle), byte-identical on
@@ -232,6 +238,20 @@ def get_pile(
     return _random_chunks(ids, nsamples, seqlen, seed)
 
 
+def get_c4_val(
+    nsamples: int | None,
+    seqlen: int,
+    tokenizer: PreTrainedTokenizerBase,
+    path: str | Path = C4_VAL_PATH,
+) -> list[torch.Tensor]:
+    """C4 validation PPL chunks (GPTQ protocol; ``nsamples`` caps the 256 chunks)."""
+    with gzip.open(path, "rt", encoding="utf-8") as handle:
+        docs = [json.loads(line)["text"] for _, line in zip(range(C4_VAL_DOCS), handle)]
+    ids = tokenizer(" ".join(docs)).input_ids
+    limit = C4_VAL_CHUNKS if nsamples is None else min(nsamples, C4_VAL_CHUNKS)
+    return _slice_chunks(ids, seqlen, limit=limit)
+
+
 def get_loaders(
     dataset: str,
     tokenizer: PreTrainedTokenizerBase,
@@ -250,6 +270,10 @@ def get_loaders(
         if not eval_mode:
             raise ValueError("wikitext2_val is for evaluation only; calibrate on wikitext2")
         return get_wikitext2(nsamples, seqlen, tokenizer, True, seed, PPL_SPLITS["wikitext2_val"])
+    if dataset == "c4":
+        if not eval_mode:
+            raise ValueError("c4 (validation) is for evaluation only")
+        return get_c4_val(nsamples, seqlen, tokenizer)
     if dataset == "pile":
         if eval_mode:
             raise ValueError("pile only supports calibration")

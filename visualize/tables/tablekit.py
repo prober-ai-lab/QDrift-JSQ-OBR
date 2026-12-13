@@ -100,6 +100,36 @@ def bits_key(record: dict) -> str:
     return f"W{record['wbits']}A{record['abits']}{fmt}"
 
 
+# C4 validation PPL of runs evaluated before C4 joined the eval (scripts/c4_backfill.py):
+# results/c4/<run name>.json, merged into the record's ``ppl`` as ``c4``.
+RESULTS_C4 = RESULTS / "c4"
+
+
+def with_c4(record: dict) -> dict:
+    """``record`` with ``ppl["c4"]`` from its backfill file when the record lacks it."""
+    ppl = record.get("ppl") or {}
+    if "c4" not in ppl and record.get("name"):
+        path = RESULTS_C4 / f"{record['name']}.json"
+        if path.exists():
+            ppl["c4"] = json.loads(path.read_text(encoding="utf-8"))["ppl"]["c4"]
+            record["ppl"] = ppl
+    return record
+
+
+def fp16_c4(model: str) -> float | None:
+    """C4 PPL of the uncompressed model, or ``None``."""
+    path = RESULTS_C4 / f"fp16_{model}.json"
+    return json.loads(path.read_text(encoding="utf-8"))["ppl"]["c4"] if path.exists() else None
+
+
+def c4_cell(record: dict | None, bold: bool = False) -> str:
+    """C4 PPL or ``PENDING``."""
+    if record is None or "c4" not in (record.get("ppl") or {}):
+        return PENDING
+    text = f"{record['ppl']['c4']:.2f}"
+    return r"\textbf{%s}" % text if bold else text
+
+
 def load_runs(folder: Path | str = RESULTS_V2) -> dict[tuple, dict[str, dict]]:
     """Group v2 records by ``(model, bits, pattern, calib)`` -> ``{tag: record}``,
     with ``calib`` from :func:`calib_key`.
@@ -113,7 +143,7 @@ def load_runs(folder: Path | str = RESULTS_V2) -> dict[tuple, dict[str, dict]]:
     """
     runs: dict[tuple, dict[str, dict]] = {}
     for path in sorted(Path(folder).glob("*.json")):
-        record = json.loads(path.read_text(encoding="utf-8"))
+        record = with_c4(json.loads(path.read_text(encoding="utf-8")))
         ppl = record.get("ppl")
         tag = record.get("calibration")
         if not ppl or "wikitext2" not in ppl or (alpha_of(tag) is None and tag != AUTO_TAG):

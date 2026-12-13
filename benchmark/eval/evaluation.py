@@ -86,7 +86,8 @@ def ppl_eval(
 
 
 def ppl_all(model: torch.nn.Module, tokenizer, device: str, batch_size: int, label: str = "") -> dict[str, float]:
-    """WikiText-2 PPL at 2048 tokens on every ``PPL_DATASETS`` split, as ``main run`` reports it."""
+    """PPL at 2048 tokens on every ``PPL_DATASETS`` split (WikiText-2 test and validation, C4
+    validation), as ``main run`` reports it."""
     result = {}
     for dataset in PPL_DATASETS:
         chunks = get_loaders(dataset, tokenizer, nsamples=None, seqlen=2048, eval_mode=True, seed=42)

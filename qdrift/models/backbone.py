@@ -91,11 +91,14 @@ def load_backbone(
         # ``QDRIFT_SHARD_MAX_MEM_GIB`` forces a smaller per-GPU budget (used to make
         # a model that would fit on one card span several, e.g. for shard tests).
         if isinstance(device_map, str) and torch.cuda.is_available():
+            # One value for every GPU, or a comma list per visible GPU ("8,20"): the
+            # first card also holds the embedding and the activations.
             override = os.environ.get("QDRIFT_SHARD_MAX_MEM_GIB")
+            caps = [float(v) for v in override.split(",")] if override else []
             max_memory: dict[int, str] = {}
             for i in range(torch.cuda.device_count()):
-                if override:
-                    gib = float(override)
+                if caps:
+                    gib = caps[i] if len(caps) > 1 else caps[0]
                 else:
                     free, _total = torch.cuda.mem_get_info(i)
                     gib = free / (1024**3) * 0.85

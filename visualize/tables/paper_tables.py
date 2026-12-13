@@ -108,12 +108,18 @@ def main_results(runs) -> tuple[str, str]:
             best = min(records, key=lambda r: r["ppl"]["wikitext2"])
             cells = [_bold_if(T.ppl_cell(obr), obr is best),
                      _bold_if(T.ppl_cell(obr_mix), obr_mix is best),
-                     T.qdrift_cell(qd, obr_mix, bold=qd is best)]
+                     _bold_if(T.ppl_cell(qd), qd is best)]
+        c4 = [r for r in records if r is not None and "c4" in (r.get("ppl") or {})]
+        c4_best = min(c4, key=lambda r: r["ppl"]["c4"]) if len(c4) == 3 else None
+        cells += [T.c4_cell(r, r is c4_best) for r in records]
         blocks.setdefault(model, []).append(" & ".join([MODEL_DISP[model], setting, sparsity, *cells]))
-    header = (r" & & & \multicolumn{2}{c}{OBR} & QDrift \\" "\n"
-              r"\cmidrule(lr){4-5}\cmidrule(lr){6-6}" "\n"
-              r"Model & Setting & Sparsity & own protocol & mixed set & mixed set")
-    body = _render("lllccc", header, list(blocks.values()))
+    header = (r" & & & \multicolumn{3}{c}{WikiText-2 test (val) PPL $\downarrow$} "
+              r"& \multicolumn{3}{c}{C4 PPL $\downarrow$} \\" "\n"
+              r"\cmidrule(lr){4-6}\cmidrule(lr){7-9}" "\n"
+              r" & & & \multicolumn{2}{c}{OBR} & QDrift & \multicolumn{2}{c}{OBR} & QDrift \\" "\n"
+              r"\cmidrule(lr){4-5}\cmidrule(lr){6-6}\cmidrule(lr){7-8}\cmidrule(lr){9-9}" "\n"
+              r"Model & Setting & Sparsity & own & mixed & mixed & own & mixed & mixed")
+    body = _render("lllcccccc", header, list(blocks.values()))
     return "main_results", body
 
 
@@ -149,7 +155,7 @@ def grid_vs_prec(runs) -> tuple[str, str]:
         def cell(record):
             if record is None or obr is None:
                 return T.ppl_cell(record)
-            text = r"%s$_{(%+.1f\%%)}$" % (T.ppl_cell(record), T.delta_vs_obr(record, obr))
+            text = T.ppl_cell(record)
             return r"\textbf{%s}" % text if record is best else text
 
         rows.append(" & ".join([
@@ -772,31 +778,37 @@ def _three_way(runs, spec, sparsity_col: bool = True) -> list[list[str]]:
             best = min(records, key=lambda r: r["ppl"]["wikitext2"])
             ppl = [_bold_if(T.ppl_cell(obr), obr is best),
                    _bold_if(T.ppl_cell(obr_mix), obr_mix is best),
-                   T.qdrift_cell(qd, obr_mix, bold=qd is best)]
+                   _bold_if(T.ppl_cell(qd), qd is best)]
+        c4 = [r for r in records if r is not None and "c4" in (r.get("ppl") or {})]
+        c4_best = min(c4, key=lambda r: r["ppl"]["c4"]) if len(c4) == 3 else None
+        c4_cells = [T.c4_cell(r, r is c4_best) for r in records]
         done = [r for r in records if r is not None and r.get("zeroshot")]
         top = max(done, key=lambda r: r["zeroshot"]["avg"]) if len(done) == 3 else None
         zs = [_zs_cell(r, r is top) for r in records]
-        blocks.setdefault(model, []).append(" & ".join([MODEL_DISP[model], setting, *ppl, *zs]))
+        blocks.setdefault(model, []).append(" & ".join([MODEL_DISP[model], setting, *ppl, *c4_cells, *zs]))
     return list(blocks.values())
 
 
 _THREE_WAY_HEADER = (r" & & \multicolumn{3}{c}{WikiText-2 test (val) PPL $\downarrow$} "
+                     r"& \multicolumn{3}{c}{C4 PPL $\downarrow$} "
                      r"& \multicolumn{3}{c}{Zero-shot avg. (\%) $\uparrow$} \\" "\n"
-                     r"\cmidrule(lr){3-5}\cmidrule(lr){6-8}" "\n"
-                     r" & & \multicolumn{2}{c}{OBR} & QDrift & \multicolumn{2}{c}{OBR} & QDrift \\" "\n"
-                     r"\cmidrule(lr){3-4}\cmidrule(lr){5-5}\cmidrule(lr){6-7}\cmidrule(lr){8-8}" "\n"
-                     r"Model & Setting & own & mixed & mixed & own & mixed & mixed")
+                     r"\cmidrule(lr){3-5}\cmidrule(lr){6-8}\cmidrule(lr){9-11}" "\n"
+                     r" & & \multicolumn{2}{c}{OBR} & QDrift & \multicolumn{2}{c}{OBR} & QDrift "
+                     r"& \multicolumn{2}{c}{OBR} & QDrift \\" "\n"
+                     r"\cmidrule(lr){3-4}\cmidrule(lr){5-5}\cmidrule(lr){6-7}\cmidrule(lr){8-8}"
+                     r"\cmidrule(lr){9-10}\cmidrule(lr){11-11}" "\n"
+                     r"Model & Setting & own & mixed & mixed & own & mixed & mixed & own & mixed & mixed")
 
 
 def other_families(runs) -> tuple[str, str]:
     """Mistral-7B and Qwen3-8B at four representative settings, on the main protocol."""
-    return "other_families", _render("llcccccc", _THREE_WAY_HEADER, _three_way(runs, FAMILY_SPEC))
+    return "other_families", _render("llccccccccc", _THREE_WAY_HEADER, _three_way(runs, FAMILY_SPEC))
 
 
 def fp4_results(runs) -> tuple[str, str]:
     """MXFP4 (blocks of 32, E8M0 scales) and NVFP4 (blocks of 16, E4M3 scales) weights and
     activations, KV cache in FP16, simulated (dequantized FP16 GEMM), on the main protocol."""
-    return "fp4_results", _render("llcccccc", _THREE_WAY_HEADER, _three_way(runs, FP4_SPEC))
+    return "fp4_results", _render("llccccccccc", _THREE_WAY_HEADER, _three_way(runs, FP4_SPEC))
 
 
 # --------------------------------------------------------------------------- #
@@ -835,7 +847,7 @@ def alpha_specificity(runs) -> tuple[str, str]:
         text = f"{record['ppl']['wikitext2']:.2f}"
         if qd is None or record is qd:
             return text
-        return text + f"$_{{({T.delta_vs_obr(record, qd):+.0f}\\%)}}$"
+        return text
 
     rows = [" & ".join(["OBR ($\\alpha=0$)", *[cell(c[2], c[4]) for c in cols]])]
     grid_cells = []

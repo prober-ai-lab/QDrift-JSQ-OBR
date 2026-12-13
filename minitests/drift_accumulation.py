@@ -70,7 +70,7 @@ def parse_args() -> argparse.Namespace:
     C.common_arguments(parser)
     parser.add_argument("--comps", type=C.names, default=["none", "obr", "drift"])
     parser.add_argument("--bits", type=int, default=2)
-    parser.add_argument("--grid", choices=("midrise", "midtread"), default="midrise")
+    parser.add_argument("--grid", choices=("midrise", "midtread", "mxfp4", "nvfp4"), default="midrise", help="FP4 grids need --group-size 32 (mxfp4) / 16 (nvfp4)")
     parser.add_argument("--sparsity", type=float, default=0.5)
     parser.add_argument("--criterion", choices=PRUNING_CRITERIA, default="sparsegpt")
     parser.add_argument("--quant", choices=("rtn", "gptq"), default="gptq")
@@ -88,7 +88,7 @@ def output_path(args: argparse.Namespace) -> Path:
     setup = f"rot-{args.rotation}_{args.nsamples}x{args.seqlen}"
     gran = C.gran_tag(args.group_size)
     crit = args.criterion
-    grid = "mr" if args.grid == "midrise" else "mt"
+    grid = {"midrise": "mr", "midtread": "mt", "mxfp4": "mx", "nvfp4": "nv"}[args.grid]
     config = (
         f"w{args.bits}_{gran}_{grid}_{args.range}_{args.quant}"
         f"_u{args.sparsity:g}_{crit}"
