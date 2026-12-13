@@ -39,7 +39,7 @@ def _twin(checkpoint: Path, record_path: Path, workdir: Path) -> tuple[Path, str
     for key in source:
         if key not in ("activation", "kv_cache") and source[key] != target.get(key):
             raise SystemExit(f"{checkpoint.name} and {record['name']} differ in {key}")
-    config["activation"], config["kv_cache"] = target["activation"], target["kv_cache"]
+    config["recipe"]["activation"], config["recipe"]["kv_cache"] = target["activation"], target["kv_cache"]
     link = workdir / f"{record['name']}.safetensors"
     link.symlink_to(checkpoint.resolve())
     link.with_suffix(".json").write_text(json.dumps(config) + "\n", encoding="utf-8")
