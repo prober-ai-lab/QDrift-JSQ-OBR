@@ -69,6 +69,18 @@ Keys are ``/``-separated; ``<m>`` is a model id (``llama2-7b``, ``llama3.1-8b``,
     backends/<s>/<backend>/{obr,asym,qd}              quantization backends (LLaMA-2-7B)
     moe/{done,ppl-wins,zs-wins}                     Qwen4-35B-A3B (MoE appendix): completed settings, QDrift wins
     moe/{ppl-delta-min,ppl-delta-max,agree-min,agree-max}  QDrift's PPL change vs OBR (%), routing agreement (%)
+    <m>/<s>/c4/{obr,obr-mix,qd}, <m>/fp16/c4          C4 validation PPL (GPTQ protocol), main rows + FP16
+    c4/{qd-wins,settings}                             main rows where QDrift has the lowest C4 PPL of the three
+    fam/<m>/<s>/{obr,obr-mix,qd}/{wt,c4,zs}           Mistral-7B / Qwen3-8B rows; fam/<m>/fp16/{wt,c4}
+    fam/{wt-wins,c4-wins,zs-wins,settings}            family rows where QDrift is best of the three
+    fp4/<m>/<fmt>-<s>/{obr,obr-mix,qd}/{wt,c4,zs}     MXFP4 / NVFP4 rows (fmt = mxfp4, nvfp4)
+    fp4/{wt-wins,c4-wins,zs-wins,settings}            FP4 rows where QDrift is best of the three
+    spec/<s>/{qd,flat,type,depth,shuffle,grid}        alpha replays (LLaMA-2-7B, test PPL); grid = val-tuned global
+    spec/{type-best,depth-best,flat-best,shuffle-best,grid-best} settings where that row beats QDrift (expected 0)
+    spec/{settings,replay-cases,replay-wins}           replay settings, replays run, replays that beat QDrift
+    spec/gn/shared-keeps-{min,max}, spec/gn/pairs     % of the per-group KL gain one shared alpha keeps (GN model)
+    spec/probe/{argmin-<a>,shared-keeps,shared-best,quad-err,groups}  measured KL probe (7B W4A4KV4 70%)
+    fmt/<f>/{obr-ppl,full-ppl,drift,ratio,cancel}    weight-format drift minitest (f = int4ch, int4g16, mxfp4, nvfp4), blocks >= 16
 
 A known key whose result has not been measured yet is ``???`` (``T.PENDING``).  A range,
 count or mean is ``--`` until every run behind it has a result.
@@ -684,6 +696,134 @@ def moe_numbers(n: Numbers, runs) -> None:
     n["moe/agree-max"] = f"{100 * max(agree):.0f}" if agree else "--"
 
 
+# --------------------------------------------------------------------------- #
+# Generalization: C4, other dense families, FP4 formats, alpha specificity
+# --------------------------------------------------------------------------- #
+def _three(runs, model, bits, pattern):
+    obr, qd = T.head_pair(runs, model, bits, pattern)
+    return {"obr": obr, "obr-mix": runs.get((model, bits, pattern, P.MIX), {}).get("seq"), "qd": qd}
+
+
+def _metric(record, metric):
+    if record is None:
+        return None
+    if metric == "zs":
+        return (record.get("zeroshot") or {}).get("avg")
+    return (record.get("ppl") or {}).get({"wt": "wikitext2", "c4": "c4"}[metric])
+
+
+def _rows(n, runs, spec, prefix, label):
+    wins = {"wt": 0, "c4": 0, "zs": 0}
+    done = 0
+    for model, bits, pattern in spec:
+        trio = _three(runs, model, bits, pattern)
+        sid = label(bits, pattern)
+        complete = True
+        for side, record in trio.items():
+            for metric in ("wt", "c4", "zs"):
+                value = _metric(record, metric)
+                key = f"{prefix}/{model}/{sid}/{side}/{metric}"
+                if value is None:
+                    n[key] = T.PENDING
+                    complete = False
+                else:
+                    n[key] = f"{value:.1f}" if metric == "zs" else f"{value:.2f}"
+        if complete:
+            done += 1
+            for metric, better in (("wt", min), ("c4", min), ("zs", max)):
+                values = {side: _metric(r, metric) for side, r in trio.items()}
+                wins[metric] += better(values, key=values.get) == "qd"
+    for metric, count in wins.items():
+        n[f"{prefix}/{metric}-wins"] = str(count) if done == len(spec) else "--"
+    n[f"{prefix}/settings"] = str(len(spec))
+
+
+def _fp4_id(bits, pattern):
+    fmt = bits.split("-", 1)[1]
+    return f"{fmt}-{setting_id('W4A4', pattern).split('-', 1)[1]}"
+
+
+def generalization_numbers(n: Numbers, runs) -> None:
+    wins, total = 0, 0
+    for model, bits, pattern in P.MAIN_SPEC:
+        trio = _three(runs, model, bits, pattern)
+        sid = setting_id(bits, pattern)
+        values = {}
+        for side, record in trio.items():
+            value = _metric(record, "c4")
+            n[f"{model}/{sid}/c4/{side}"] = T.PENDING if value is None else f"{value:.2f}"
+            values[side] = value
+        if all(v is not None for v in values.values()):
+            total += 1
+            wins += min(values, key=values.get) == "qd"
+    n["c4/qd-wins"] = str(wins) if total == len(P.MAIN_SPEC) else "--"
+    n["c4/settings"] = str(len(P.MAIN_SPEC))
+    for model in ("llama2-7b", "llama3.1-8b", "llama2-13b", "mistral-7b", "qwen3-8b"):
+        c4 = T.fp16_c4(model)
+        key = f"{model}/fp16/c4" if model.startswith("llama") else f"fam/{model}/fp16/c4"
+        n[key] = T.PENDING if c4 is None else f"{c4:.2f}"
+    for model in ("mistral-7b", "qwen3-8b"):
+        path = T.RESULTS_C4 / f"fp16_{model}.json"
+        n[f"fam/{model}/fp16/wt"] = (f"{json.loads(path.read_text())['ppl']['wikitext2']:.2f}"
+                                     if path.exists() else T.PENDING)
+    _rows(n, runs, P.FAMILY_SPEC, "fam", setting_id)
+    _rows(n, runs, P.FP4_SPEC, "fp4", _fp4_id)
+    # alpha replays
+    beats = defaultdict(int)
+    for bits, pattern in P.SPEC_SETTINGS:
+        sid = setting_id(bits, pattern)
+        tags = runs.get(("llama2-7b", bits, pattern, P.MIX), {})
+        qd = tags.get(T.AUTO_TAG)
+        grid = T.select(tags)[2] if P._grid_complete(tags) else None
+        rows = {"qd": qd, "grid": grid}
+        rows.update({label: P.spec_record(bits, pattern, label) for label, _ in P.SPEC_ROWS})
+        for label, record in rows.items():
+            n[f"spec/{sid}/{label}"] = T.PENDING if record is None else f"{record['ppl']['wikitext2']:.2f}"
+            if label != "qd" and record is not None and qd is not None:
+                beats[label] += record["ppl"]["wikitext2"] < qd["ppl"]["wikitext2"]
+    for label in ("type", "depth", "flat", "shuffle", "grid"):
+        n[f"spec/{label}-best"] = str(beats[label])
+    replays = [label for label, _ in P.SPEC_ROWS]
+    n["spec/settings"] = str(len(P.SPEC_SETTINGS))
+    n["spec/replay-cases"] = str(len(replays) * len(P.SPEC_SETTINGS))
+    n["spec/replay-wins"] = str(sum(beats[label] for label in replays))
+    keeps = []
+    for path in sorted((T.RESULTS / "minitests").glob("alpha_specificity__*__groups__auto.json")):
+        keeps.append(100 * json.loads(path.read_text())["shared_keeps"])
+    n["spec/gn/shared-keeps-min"] = f"{min(keeps):.0f}" if keeps else T.PENDING
+    n["spec/gn/shared-keeps-max"] = f"{max(keeps):.0f}" if keeps else T.PENDING
+    n["spec/gn/pairs"] = str(len(keeps))
+    probe = T.RESULTS / "minitests" / "alpha_specificity__llama2-7b__w4a4_s70__groups__probe.json"
+    if probe.exists():
+        d = json.loads(probe.read_text())["probe"]
+        for a, count in d["measured_argmin_counts"].items():
+            n[f"spec/probe/argmin-{a}"] = str(count)
+        n["spec/probe/shared-keeps"] = f"{100 * d['shared_keeps']:.0f}"
+        n["spec/probe/shared-best"] = f"{d['shared_best']:g}"
+        n["spec/probe/quad-err"] = f"{100 * d['quadratic_rel_err_median']:.2f}"
+        n["spec/probe/groups"] = str(sum(d["measured_argmin_counts"].values()))
+
+
+def format_drift_numbers(n: Numbers) -> None:
+    """Weight-format drift minitest (drift_accumulation, LLaMA-2-7B, W4 weights only, 50%)."""
+    import math
+    tags = {"w4_ch_mt": "int4ch", "w4_g16_mt": "int4g16", "w4_g32_mx": "mxfp4", "w4_g16_nv": "nvfp4"}
+    for tag, key in tags.items():
+        path = (T.RESULTS / "minitests" /
+                f"drift_accumulation__llama2-7b__rot-hadamard_128x1024__{tag}_clip_gptq_u0.5_sparsegpt__obr+drift.json")
+        base = f"fmt/{key}"
+        if not path.exists():
+            n.pending(base, "obr-ppl", "full-ppl", "drift", "ratio", "cancel")
+            continue
+        d = json.loads(path.read_text(encoding="utf-8"))
+        late = [r for r in d["rows"] if r["comp"] == "obr" and r["block"] >= 16]
+        n[f"{base}/obr-ppl"] = f"{math.exp(d['nll']['obr']):.2f}"
+        n[f"{base}/full-ppl"] = f"{math.exp(d['nll']['drift']):.2f}"
+        n[f"{base}/drift"] = f"{statistics.mean(r['drift'] for r in late):.2f}"
+        n[f"{base}/ratio"] = f"{statistics.mean(r['inherited'] / r['injected'] for r in late if r['injected'] > 0):.1f}"
+        n[f"{base}/cancel"] = f"{100 * statistics.mean(r['cancel'] for r in late):.0f}"
+
+
 def collect() -> Numbers:
     runs = T.load_runs()
     n = Numbers()
@@ -700,6 +840,8 @@ def collect() -> Numbers:
     feasible_numbers(n)
     efficiency_numbers(n)
     moe_numbers(n, runs)
+    generalization_numbers(n, runs)
+    format_drift_numbers(n)
     return n
 
 

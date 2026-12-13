@@ -34,6 +34,8 @@ import pairwise_layout as pairwise  # noqa: E402
 import qdrift_pipeline as pipeline  # noqa: E402
 import regime_tradeoff as regime  # noqa: E402
 import deploy_formats as deploy  # noqa: E402
+import alpha_specificity as specificity  # noqa: E402
+import drift_formats  # noqa: E402
 
 
 def build_drift() -> None:
@@ -68,6 +70,8 @@ BUILDERS = {
     "correction_map": grid.correction_map,
     "teaser": grid.teaser,
     "feasible": lambda: feasible.feasible_figure("llama2-7b"),
+    "alpha_specificity": specificity.groups_figure,
+    "drift_formats": drift_formats.formats_figure,
 }
 
 

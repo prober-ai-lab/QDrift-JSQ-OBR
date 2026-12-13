@@ -35,8 +35,9 @@ import json
 
 import tablekit as T
 
-MODEL_DISP = {"llama2-7b": "LLaMA-2-7B", "llama3.1-8b": "LLaMA-3.1-8B", "llama2-13b": "LLaMA-2-13B",
-              "mistral-7b": "Mistral-7B", "qwen3-8b": "Qwen3-8B"}
+MODEL_DISP = {"llama2-7b": "LLaMA-2-7B", "llama3.1-8b": "LLaMA-3.1-8B", "llama2-13b": "LLaMA-2-13B"}
+# The main models plus the other dense families of the generalization table.
+ALL_DISP = {**MODEL_DISP, "mistral-7b": "Mistral-7B", "qwen3-8b": "Qwen3-8B"}
 SPARSITY_DISP = {"s50": r"50\%", "s60": r"60\%", "s70": r"70\%"}
 # QDrift's calibration and that of every objective ablation (``T.QD_CALIB``); the headline
 # OBR rows use OBR's own WikiText-2 protocol (``T.OBR_CALIB``, via ``T.head_pair``).
@@ -462,7 +463,7 @@ def _render(colspec: str, header: str, blocks: list[list[str]]) -> str:
     """A booktabs tabular whose row blocks are separated by ``\\midrule``.  A model
     name in the first column is printed only where it changes within a block."""
     lines = [r"\begin{tabular}{%s}" % colspec, r"\toprule", header + r" \\", r"\midrule"]
-    names = set(MODEL_DISP.values())
+    names = set(ALL_DISP.values())
     for i, block in enumerate(blocks):
         if i:
             lines.append(r"\midrule")
@@ -785,7 +786,7 @@ def _three_way(runs, spec, sparsity_col: bool = True) -> list[list[str]]:
         done = [r for r in records if r is not None and r.get("zeroshot")]
         top = max(done, key=lambda r: r["zeroshot"]["avg"]) if len(done) == 3 else None
         zs = [_zs_cell(r, r is top) for r in records]
-        blocks.setdefault(model, []).append(" & ".join([MODEL_DISP[model], setting, *ppl, *c4_cells, *zs]))
+        blocks.setdefault(model, []).append(" & ".join([ALL_DISP[model], setting, *ppl, *c4_cells, *zs]))
     return list(blocks.values())
 
 

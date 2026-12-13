@@ -1,0 +1,19 @@
+\begin{tabular}{llccccccccc}
+\toprule
+ & & \multicolumn{3}{c}{WikiText-2 test (val) PPL $\downarrow$} & \multicolumn{3}{c}{C4 PPL $\downarrow$} & \multicolumn{3}{c}{Zero-shot avg. (\%) $\uparrow$} \\
+\cmidrule(lr){3-5}\cmidrule(lr){6-8}\cmidrule(lr){9-11}
+ & & \multicolumn{2}{c}{OBR} & QDrift & \multicolumn{2}{c}{OBR} & QDrift & \multicolumn{2}{c}{OBR} & QDrift \\
+\cmidrule(lr){3-4}\cmidrule(lr){5-5}\cmidrule(lr){6-7}\cmidrule(lr){8-8}\cmidrule(lr){9-10}\cmidrule(lr){11-11}
+Model & Setting & own & mixed & mixed & own & mixed & mixed & own & mixed & mixed \\
+\midrule
+LLaMA-2-7B & MXFP4 W4A4 50\% & 8.75 (8.89) & 8.69 (8.92) & \textbf{8.11 (8.22)} & 14.45 & 13.22 & \textbf{12.49} & 54.9 & \textbf{57.5} & 53.5 \\
+ & MXFP4 W4A4 70\% & 56.98 (59.10) & 47.41 (49.56) & \textbf{29.39 (28.55)} & 111.35 & 92.56 & \textbf{55.07} & 31.6 & 32.5 & \textbf{32.5} \\
+ & MXFP4 W4A4 pairwise 4:8 & 26.49 (26.57) & 30.06 (31.16) & \textbf{23.30 (22.97)} & 76.98 & 68.91 & \textbf{48.59} & 33.7 & 35.3 & \textbf{36.3} \\
+ & NVFP4 W4A4 50\% & 8.98 (9.14) & 9.05 (9.22) & \textbf{7.86 (7.98)} & 14.35 & 13.37 & \textbf{11.65} & 57.6 & \textbf{58.6} & 57.6 \\
+ & NVFP4 W4A4 70\% & 167.38 (173.81) & 145.13 (150.20) & \textbf{38.20 (36.15)} & 259.48 & 194.98 & \textbf{71.60} & 29.9 & 30.5 & \textbf{32.3} \\
+ & NVFP4 W4A4 pairwise 4:8 & 34.58 (36.11) & 34.35 (35.99) & \textbf{21.35 (20.99)} & 92.46 & 70.31 & \textbf{42.79} & 32.0 & \textbf{33.9} & 33.4 \\
+\midrule
+LLaMA-3.1-8B & MXFP4 W4A4 50\% & 11.55 (11.81) & 11.82 (12.20) & \textbf{10.91 (11.28)} & 22.31 & 20.71 & \textbf{19.77} & 58.5 & \textbf{61.3} & 59.5 \\
+ & NVFP4 W4A4 50\% & 11.09 (11.45) & 11.25 (11.58) & \textbf{10.03 (10.37)} & 20.93 & 19.20 & \textbf{17.73} & 59.1 & \textbf{60.8} & 59.4 \\
+\bottomrule
+\end{tabular}
