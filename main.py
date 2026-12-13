@@ -250,6 +250,7 @@ def _add_run_arguments(parser: argparse.ArgumentParser) -> None:
 
 def _run(args: argparse.Namespace, recipe: CompressionRecipe) -> int:
     """v2: compress the joint checkpoint under its run name and evaluate it."""
+    from benchmark.eval.kv_quant import apply_recipe_kv
     from benchmark.eval.runtime import load_runtime_model
     from qdrift.compress.runs import (
         CHECKPOINTS_V2,
@@ -293,6 +294,7 @@ def _run(args: argparse.Namespace, recipe: CompressionRecipe) -> int:
             allow_sparse=False,
             shard=args.eval_shard,
         )
+        record["kv_eval"] = "kv-quant" if apply_recipe_kv(model, recipe) else "kv16"
     if args.ppl:
         record["ppl"] = ppl_all(model, tokenizer, devices[0], args.eval_batch_size, name)
     if args.zeroshot:

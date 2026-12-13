@@ -18,6 +18,7 @@ from dataclasses import replace
 import torch
 
 from benchmark.eval.evaluation import ppl_all, zeroshot_eval
+from benchmark.eval.kv_quant import apply_recipe_kv
 from qdrift.compress.recipe import CompressionRecipe
 from qdrift.compress.runs import CHECKPOINTS_V2, ROOT, claim, git_rev, run_metadata, run_name
 from qdrift.moe.compress import compress_moe
@@ -95,6 +96,8 @@ def run(args: argparse.Namespace, recipe: CompressionRecipe, devices: list[str])
         torch.cuda.empty_cache()
         eval_devices = [f"cuda:{d}" for d in args.eval_devices.split(",")] if args.eval_devices else devices
         model, tokenizer, _ = load_compressed_moe(checkpoint, eval_devices)
+        # V carries no offline per-head Hadamard in the MoE backbone: rotate it online.
+        record["kv_eval"] = "kv-quant" if apply_recipe_kv(model, recipe, rotate_values=True) else "kv16"
         def partial(values: dict) -> None:
             result.write_text(json.dumps({**record, **values}, indent=2) + "\n", encoding="utf-8")
 

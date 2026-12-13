@@ -21,6 +21,7 @@ from pathlib import Path
 import torch
 
 from benchmark.eval.evaluation import ppl_eval
+from benchmark.eval.kv_quant import apply_recipe_kv
 from benchmark.eval.runtime import load_runtime_model
 from qdrift.compress.recipe import CompressionRecipe
 from qdrift.data.dataloader import get_loaders
@@ -60,6 +61,7 @@ def main() -> None:
         else:
             model, tokenizer, _ = load_runtime_model(item, "joint", manifest_path=MANIFEST, device=device,
                                                      allow_sparse=False, shard=args.shard)
+            apply_recipe_kv(model, CompressionRecipe.from_config(config))
         ppl = {}
         for split in ("c4", "wikitext2"):
             chunks = get_loaders(split, tokenizer, nsamples=None, seqlen=2048, eval_mode=True, seed=42)

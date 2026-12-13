@@ -13,6 +13,7 @@ import json
 import time
 
 from benchmark.eval.evaluation import ZEROSHOT_TASKS, ppl_all, zeroshot_eval
+from benchmark.eval.kv_quant import apply_recipe_kv
 from benchmark.eval.runtime import load_runtime_model
 from qdrift.compress.recipe import CompressionRecipe
 from qdrift.compress.runs import CHECKPOINTS_V2, ROOT, run_metadata, run_name
@@ -43,6 +44,7 @@ def main() -> None:
     model, tokenizer, _ = load_runtime_model(
         checkpoint, "joint", manifest_path="modelzoo/manifest.yaml", device=args.device, allow_sparse=False
     )
+    record["kv_eval"] = "kv-quant" if apply_recipe_kv(model, recipe) else "kv16"
     record["ppl"] = ppl_all(model, tokenizer, args.device, 2, args.name)
     if not args.no_zeroshot:
         record["zeroshot"] = zeroshot_eval(model, tokenizer, ZEROSHOT_TASKS, batch_size=8)
