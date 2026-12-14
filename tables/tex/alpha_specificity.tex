@@ -2,14 +2,14 @@
 \toprule
 Weights & W4A4KV4 50\% & W4A4KV4 70\% & W4A4KV4 pairwise 4:8 & W2A16 g128 50\% \\
 \midrule
-OBR ($\alpha=0$) & 7.88 & 34.59 & 20.73 & 18.55 \\
-Best global $\alpha$ (val.-tuned grid) & 7.53 @0.3 & 26.61 @0.2 & 17.73 @0.2 & 9.76 @0.4 \\
+OBR ($\alpha=0$) & 8.11 & 36.12 & 21.72 & 18.55 \\
+Best global $\alpha$ (val.-tuned grid) & 7.71 @0.3 & 27.77 @0.2 & 18.49 @0.25 & 9.76 @0.4 \\
 \midrule
-Flat: mean $\alpha_g$ everywhere & 7.56 & 31.78 & 18.10 & 9.75 \\
-Per layer type, mean over depth & 7.51 & 25.26 & 17.13 & 9.16 \\
-Per block, mean over types & 7.56 & 27.51 & 17.70 & 9.65 \\
-Permuted across groups & 7.67 & 38.50 & 23.97 & 11.73 \\
+Flat: mean $\alpha_g$ everywhere & 7.73 & 33.68 & 18.76 & 9.75 \\
+Per layer type, mean over depth & 7.68 & 26.49 & 17.85 & 9.16 \\
+Per block, mean over types & 7.71 & 28.67 & 18.68 & 9.65 \\
+Permuted across groups & 7.85 & 39.85 & 25.11 & 11.73 \\
 \midrule
-QDrift (per-group $\alpha_g$) & 7.45 & 21.32 & 15.50 & 8.89 \\
+QDrift (per-group $\alpha_g$) & 7.58 & 21.98 & 15.89 & 8.89 \\
 \bottomrule
 \end{tabular}
