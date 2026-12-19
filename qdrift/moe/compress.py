@@ -16,6 +16,12 @@ Routed expert ``e`` is calibrated on the tokens the compressed path routes to it
 Ŝ_e; its full-precision input on those tokens is the full-precision MoE input (gate/up)
 and the full-precision expert's hidden state on it (down).  The per-layer solve is the
 dense pipeline's ``_process_full_layer`` (mask, OBR's two-stage compensation, GPTQ).
+
+Under QDrift, routed experts are solved with alpha = 0 (OBR's objective on Ŝ_e): an
+expert's drift map is a regression on its own tokens, about as many as its input
+width, and removes no drift on held-out tokens (docs/moe-derivation.md, Sec. 8).
+Attention and the shared expert, which read every token, keep the drift term and
+``auto``'s alpha.  ``QDRIFT_MOE_EXPERTS=own`` restores the per-expert drift map (ablation).
 """
 
 from __future__ import annotations
@@ -62,6 +68,7 @@ from qdrift.quant.quantize import qrange
 __all__ = ["compress_moe"]
 
 GROUPS = ("attn_in", "attn_out", "moe_in", "moe_out")
+KL_CHUNK = 256  # held-out positions per KL piece in ``auto``'s step (rows over 512 only)
 
 
 class _Stop(Exception):
@@ -185,19 +192,26 @@ class _Heldout:
         count = seq = 0
         for base, moved in zip(bases, moves, strict=True):
             for r in range(base.shape[0]):
-                z0 = head_logits(self.model, base[r : r + 1]).float()[0]
-                dz = head_logits(self.model, moved[r : r + 1]).float()[0] - z0
-                logp0 = torch.log_softmax(z0, dim=-1)
-                p0 = logp0.exp()
-                ref = self.reference[seq].to(device=self.device, dtype=torch.float32)
-                pref = ref.exp()
-                mean = (p0 * dz).sum(dim=-1, keepdim=True)
-                grad += float(((pref - p0) * dz).sum(dtype=torch.float64))
-                curv += float((p0 * (dz - mean).square()).sum(dtype=torch.float64))
-                kl0 += float((pref * (ref - logp0)).sum(dtype=torch.float64))
-                count += int(z0.shape[0])
+                ref_row = self.reference[seq]
+                # Rows over 512 positions go in pieces of KL_CHUNK (seqlen <= 512: one
+                # piece): the sums decompose, and a 248k-vocabulary row of 1024
+                # positions in float32 needs ~6 GB of temporaries.
+                piece = base.shape[1] if base.shape[1] <= 512 else KL_CHUNK
+                for s0 in range(0, base.shape[1], piece):
+                    s1 = min(s0 + piece, base.shape[1])
+                    z0 = head_logits(self.model, base[r : r + 1, s0:s1]).float()[0]
+                    dz = head_logits(self.model, moved[r : r + 1, s0:s1]).float()[0] - z0
+                    logp0 = torch.log_softmax(z0, dim=-1)
+                    p0 = logp0.exp()
+                    ref = ref_row[s0:s1].to(device=self.device, dtype=torch.float32)
+                    pref = ref.exp()
+                    mean = (p0 * dz).sum(dim=-1, keepdim=True)
+                    grad += float(((pref - p0) * dz).sum(dtype=torch.float64))
+                    curv += float((p0 * (dz - mean).square()).sum(dtype=torch.float64))
+                    kl0 += float((pref * (ref - logp0)).sum(dtype=torch.float64))
+                    count += int(z0.shape[0])
+                    del z0, dz, logp0, p0, ref, pref, mean
                 seq += 1
-                del z0, dz, logp0, p0, ref, pref, mean
         raw = grad / curv if curv > 0.0 else 0.0
         return {
             "alpha": min(max(raw, 0.0), 1.0),
@@ -238,6 +252,11 @@ def compress_moe(
         raise ValueError("the MoE path supports pairwise fraction 0 or 1 only")
     dual = comp.method == "drift"
     auto = dual and comp.mix_rule == "auto"
+    experts = os.environ.get("QDRIFT_MOE_EXPERTS", "obr")
+    if experts not in ("obr", "own"):
+        raise ValueError(f"QDRIFT_MOE_EXPERTS={experts}: expected obr or own")
+    # Routed experts carry the drift term only in the ``own`` ablation.
+    routed_drift = dual and experts == "own"
     torch.manual_seed(recipe.rotation.seed)
     torch.cuda.manual_seed_all(recipe.rotation.seed)
     torch.cuda.set_device(device)
@@ -270,6 +289,8 @@ def compress_moe(
     tensors: dict[str, torch.Tensor] = {}
     layer_meta: dict[str, dict[str, object]] = {}
     moe_meta: dict[str, object] = {"alpha": {}, "routing_agreement": [], "expert_tokens": []}
+    if dual:
+        moe_meta["experts"] = experts
     begin = time.time()
     layers = list(model.model.layers)
 
@@ -358,9 +379,10 @@ def compress_moe(
         ]
         gate_up_fp = moe.gate_up.data.clone()
         shared_fp = (moe.shared_gate.weight.data.clone(), moe.shared_up.weight.data.clone())
-        alpha, info = group_alpha(b, "moe_in", pairs)
-        for targets, f_in, c_in in pairs:
-            solve(targets, f_in, c_in, alpha, info)
+        # ``auto``'s direction and alpha cover the linears that carry the drift term.
+        alpha, info = group_alpha(b, "moe_in", pairs if routed_drift else pairs[:1])
+        for i, (targets, f_in, c_in) in enumerate(pairs):
+            solve(targets, f_in, c_in, alpha if i == 0 or routed_drift else 0.0, info)
         del pairs
 
         # MoE-out: down inputs from the compressed / full-precision gate and up
@@ -379,9 +401,9 @@ def compress_moe(
             c_e = _down_inputs(zc_e, moe.gate_up.data[e])
             f_e = _down_inputs(z_f[members[e].to(device)], gate_up_fp[e].to(device)) if dual else None
             pairs.append((groups["moe_out"][1 + e : 2 + e], f_e, c_e))
-        alpha, info = group_alpha(b, "moe_out", pairs)
-        for targets, f_in, c_in in pairs:
-            solve(targets, f_in, c_in, alpha, info)
+        alpha, info = group_alpha(b, "moe_out", pairs if routed_drift else pairs[:1])
+        for i, (targets, f_in, c_in) in enumerate(pairs):
+            solve(targets, f_in, c_in, alpha if i == 0 or routed_drift else 0.0, info)
         del pairs, z_c, z_f, d_c, d_f, gate_up_fp, shared_fp, x_c, idx, fp
 
         hidden_c = _run(layer, hidden_c, kwargs, device)

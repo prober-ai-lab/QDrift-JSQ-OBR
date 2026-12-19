@@ -69,6 +69,8 @@ Keys are ``/``-separated; ``<m>`` is a model id (``llama2-7b``, ``llama3.1-8b``,
     backends/<s>/<backend>/{obr,asym,qd}              quantization backends (LLaMA-2-7B)
     moe/{done,ppl-wins,zs-wins}                     Qwen4-35B-A3B (MoE appendix): completed settings, QDrift wins
     moe/{ppl-delta-min,ppl-delta-max,agree-min,agree-max}  QDrift's PPL change vs OBR (%), routing agreement (%)
+    moe/{expert-tokens,expert-width,minitest-blocks}  routed expert: median calibration tokens, input width; blocks
+    moe/rho-{own-held,own-fit,down-held,shared-held,attn-held}  held-out / fitting drift-term ratio at alpha 1/2
     <m>/<s>/c4/{obr,obr-mix,qd}, <m>/fp16/c4          C4 validation PPL (GPTQ protocol), main rows + FP16
     c4/{qd-wins,settings}                             main rows where QDrift has the lowest C4 PPL of the three
     fam/<m>/<s>/{obr,obr-mix,qd}/{wt,c4,zs}           Mistral-7B / Qwen3-8B rows; fam/<m>/fp16/{wt,c4}
@@ -107,6 +109,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plots"))
 import paper_tables as P  # noqa: E402
 import tablekit as T  # noqa: E402
 from drift_accumulation import PAPER_INPUT as MINITEST  # noqa: E402
+
+MOE_DRIFT_MINITEST = "moe_drift_estimation__qwen4-35b-a3b__c512x512__blocks__obr-s70.json"
 from regime_tradeoff import regimes  # noqa: E402
 
 OUT = T.TABLES / "tex" / "numbers.tex"
@@ -694,6 +698,21 @@ def moe_numbers(n: Numbers, runs) -> None:
     agree = [a for _, _, _, qd in pairs for a in (qd.get("moe") or {}).get("routing_agreement", [])]
     n["moe/agree-min"] = f"{100 * min(agree):.0f}" if agree else "--"
     n["moe/agree-max"] = f"{100 * max(agree):.0f}" if agree else "--"
+    # Held-out drift term of the routed experts' own drift maps (minitests/moe_drift_estimation):
+    # medians of rho(1/2) over experts and blocks, on held-out and on the fitting tokens.
+    path = T.ROOT / "results" / "minitests" / MOE_DRIFT_MINITEST
+    if path.exists():
+        blocks = json.loads(path.read_text(encoding="utf-8"))["blocks"]
+        experts = [e for b in blocks for e in b["experts"] if "gate_up_own" in e]
+        med = lambda xs: statistics.median(xs)  # noqa: E731
+        n["moe/expert-tokens"] = f"{med([e['n_a'] for e in experts]):,.0f}".replace(",", "{,}")
+        n["moe/expert-width"] = "2{,}048"
+        n["moe/rho-own-held"] = f"{med([e['gate_up_own']['a0.5'] for e in experts]):.2f}"
+        n["moe/rho-own-fit"] = f"{med([e['gate_up_own_insample']['a0.5'] for e in experts]):.2f}"
+        n["moe/rho-down-held"] = f"{med([e['down_own']['a0.5'] for e in experts]):.2f}"
+        n["moe/rho-shared-held"] = f"{med([b['shared_gate_up']['a0.5'] for b in blocks]):.2f}"
+        n["moe/rho-attn-held"] = f"{med([b['attn_in']['a0.5'] for b in blocks if b['attn_in']]):.2f}"
+        n["moe/minitest-blocks"] = str(len(blocks))
 
 
 # --------------------------------------------------------------------------- #

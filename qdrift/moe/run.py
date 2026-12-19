@@ -89,6 +89,7 @@ def run(args: argparse.Namespace, recipe: CompressionRecipe, devices: list[str])
             "routing_agreement": config["moe"]["routing_agreement"],
             "alpha": config["moe"]["alpha"],
             "experts_without_tokens": sum(c.count(0) for c in config["moe"]["expert_tokens"]),
+            **({"experts": config["moe"]["experts"]} if "experts" in config["moe"] else {}),
         },
     }
     record["layers"] = {}  # 30k per-layer rows live in the sidecar, not in the result
