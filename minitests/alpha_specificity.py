@@ -14,7 +14,7 @@ so the share of the per-group gain that a single weight keeps is
 sum_g gain_g(a*) / sum_g gain_g(alpha_g), and the gain it loses in group g is
 curv_g (alpha_g - a*)^2 / 2 (for unclipped alpha_g).  Each group's model is taken
 at its own prefix state, as auto takes it; the e2e replays
-(scripts/alpha_tables.py, ``--mix-rule table``) test the conclusion end to end.
+(tools/alpha_tables.py, ``--mix-rule table``) test the conclusion end to end.
 
 If the record carries ``kl_probe`` (measured KL at several a, QDRIFT_KL_PROBE),
 the measured per-group optimum and the quadratic model's error are reported too.

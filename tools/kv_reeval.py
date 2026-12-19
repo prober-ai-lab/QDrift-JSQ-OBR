@@ -8,7 +8,7 @@ and KV bits never enter compression, so ``--recipe-from <record.json>`` evaluate
 under another record's recipe (a W4A16 checkpoint as its W4A4KV4 twin) and names the output
 after that record.
 
-usage: python scripts/kv_reeval.py <checkpoint.safetensors> <out dir> [--zeroshot] [--shard]
+usage: python tools/kv_reeval.py <checkpoint.safetensors> <out dir> [--zeroshot] [--shard]
                                    [--recipe-from results/v2/<name>.json]
 """
 

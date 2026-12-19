@@ -100,7 +100,7 @@ def bits_key(record: dict) -> str:
     return f"W{record['wbits']}A{record['abits']}{fmt}"
 
 
-# C4 validation PPL of runs evaluated before C4 joined the eval (scripts/c4_backfill.py):
+# C4 validation PPL of runs evaluated before C4 joined the eval (tools/c4_backfill.py):
 # results/c4/<run name>.json, merged into the record's ``ppl`` as ``c4``.
 RESULTS_C4 = RESULTS / "c4"
 

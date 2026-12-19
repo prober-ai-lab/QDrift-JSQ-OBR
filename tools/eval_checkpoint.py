@@ -3,7 +3,7 @@
 """Evaluate an existing v2 checkpoint and write its result record, as ``main.py run``
 would have (for runs whose compression finished but whose evaluation crashed).
 
-usage: python scripts/eval_checkpoint.py <run name> [--no-zeroshot] [--results-dir results/v2]
+usage: python tools/eval_checkpoint.py <run name> [--no-zeroshot] [--results-dir results/v2]
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ def main() -> None:
         **run_metadata(recipe, config.get("layers")),
         "checkpoint": str(checkpoint),
         "compress_s": None,
-        "evaluated_by": "scripts/eval_checkpoint.py",
+        "evaluated_by": "tools/eval_checkpoint.py",
     }
     model, tokenizer, _ = load_runtime_model(
         checkpoint, "joint", manifest_path="modelzoo/manifest.yaml", device=args.device, allow_sparse=False
