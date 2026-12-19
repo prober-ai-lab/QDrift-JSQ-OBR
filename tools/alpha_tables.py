@@ -16,7 +16,7 @@ some of auto's information and destroy the rest:
 
 Layers that share an input (q/k/v; gate/up) always share a weight.
 
-usage: python scripts/alpha_tables.py <auto record.json> <out dir> [--seed 0]
+usage: python tools/alpha_tables.py <auto record.json> <out dir> [--seed 0]
 """
 
 from __future__ import annotations

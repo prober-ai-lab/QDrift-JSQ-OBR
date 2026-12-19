@@ -5,7 +5,7 @@ and after the QuaRot rotation (fused norms, rotated weights, online Hadamards).
 The rotation is exact in real arithmetic, so the two must agree to ~1e-3.
 Writes results/fp16/<model>__ppl.json.
 
-usage: python scripts/check_dense_model.py <model> [--chunks N]
+usage: python tools/check_dense_model.py <model> [--chunks N]
 """
 
 from __future__ import annotations

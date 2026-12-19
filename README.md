@@ -254,7 +254,9 @@ minitests/                 focused diagnostics (e.g. drift accumulation)
 visualize/                 paper tables, text numbers and figures
 tables/, figs/             generated paper artefacts (committed)
 tests/                     unit tests (mixture, OBR identity, mask selection, activation quantizer)
-scripts/                   shell wrappers and reproduce.sh
+scripts/                   shell launchers of main.py: compress.sh, benchmark.sh, reproduce.sh
+tools/                     Python utilities on finished checkpoints and records: re-evaluation
+                           (eval_checkpoint, kv_reeval, c4_backfill), model check, alpha schedules
 ```
 
 ## Tests

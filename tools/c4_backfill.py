@@ -8,7 +8,7 @@ a check that each checkpoint reproduces its record.  Writes ``<out>/<run name>.j
 ``fp16:<model>`` evaluates the uncompressed model (name ``fp16_<model>``).
 ``--shard`` spreads a model over every visible GPU (LLaMA-2-13B).
 
-usage: python scripts/c4_backfill.py results/c4 ckpt.safetensors [fp16:llama2-7b ...] [--shard]
+usage: python tools/c4_backfill.py results/c4 ckpt.safetensors [fp16:llama2-7b ...] [--shard]
 """
 
 from __future__ import annotations
