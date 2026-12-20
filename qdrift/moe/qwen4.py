@@ -5,7 +5,7 @@
 The hyper-connection residual (four streams read through a per-channel gate) and the
 n-gram PLE convolution are not rotation-equivariant, so QuaRot's residual rotation does
 not apply.  Every compressed linear ``y = W x`` instead stores ``W H`` and applies the
-normalised Walsh-Hadamard ``H`` (``H = H^T = H^-1``) to its input online, before the
+normalised Hadamard ``H`` (``H H^T = I``) to its input online (``x H``), before the
 activation quantizer (docs/moe-derivation.md, Sec. 1-2).
 
 Compressed: attention ``q/k/v/o_proj``, linear attention ``in_proj_qkv/in_proj_z/out_proj``,
@@ -52,16 +52,51 @@ DTYPE = torch.bfloat16
 _HADAMARD: dict[tuple[int, str, torch.dtype], torch.Tensor] = {}
 
 
+def _sylvester(n: int) -> torch.Tensor:
+    h = torch.ones(1, 1, dtype=torch.float64)
+    while h.shape[0] < n:
+        h = torch.cat([torch.cat([h, h], 1), torch.cat([h, -h], 1)], 0)
+    return h
+
+
+def _is_prime(q: int) -> bool:
+    return q > 1 and all(q % p for p in range(2, int(q**0.5) + 1))
+
+
+def _paley(m: int) -> torch.Tensor:
+    """Paley-I Hadamard matrix of order ``m = q + 1`` (``q`` prime, ``q = 3 mod 4``),
+    entries +-1: ``I + S`` with ``S = [[0, 1^T], [-1, Q]]`` and ``Q`` the Jacobsthal
+    matrix ``Q_ij = chi(j - i)`` of the quadratic character."""
+    q = m - 1
+    squares = {(x * x) % q for x in range(1, q)}
+    chi = torch.tensor([0.0] + [1.0 if r in squares else -1.0 for r in range(1, q)], dtype=torch.float64)
+    i = torch.arange(q)
+    jac = chi[(i[None, :] - i[:, None]) % q]
+    s = torch.zeros(m, m, dtype=torch.float64)
+    s[0, 1:], s[1:, 0], s[1:, 1:] = 1.0, -1.0, jac
+    return torch.eye(m, dtype=torch.float64) + s
+
+
+def _hadamard_unnormalised(n: int) -> torch.Tensor:
+    """+-1 Hadamard matrix of order ``n``: Sylvester for a power of two, otherwise
+    ``Paley(m) (x) Sylvester(n / m)`` with the smallest Paley order ``m`` that divides ``n``
+    with a power-of-two cofactor (DeepSeek-MoE's 1408 = 44 * 32, 2816 = 44 * 64,
+    10944 = 684 * 16)."""
+    if not n & (n - 1):
+        return _sylvester(n)
+    for k in range((n & -n).bit_length() - 1, -1, -1):
+        m = n >> k
+        if (m - 1) % 4 == 3 and _is_prime(m - 1):
+            return torch.kron(_paley(m), _sylvester(1 << k))
+    raise ValueError(f"no Paley x Sylvester Hadamard matrix of order {n}")
+
+
 def hadamard_matrix(n: int, device: torch.device | str, dtype: torch.dtype = torch.float32) -> torch.Tensor:
-    """Normalised Sylvester Walsh-Hadamard matrix of order ``n`` (a power of two)."""
-    if n & (n - 1):
-        raise ValueError(f"Hadamard order {n} is not a power of two")
+    """Normalised Hadamard matrix ``H`` of order ``n`` (``H H^T = I``; symmetric for a
+    power of two, where it is the Sylvester Walsh-Hadamard matrix)."""
     key = (n, str(device), dtype)
     if key not in _HADAMARD:
-        h = torch.ones(1, 1, dtype=torch.float64)
-        while h.shape[0] < n:
-            h = torch.cat([torch.cat([h, h], 1), torch.cat([h, -h], 1)], 0)
-        _HADAMARD[key] = (h / n**0.5).to(device=device, dtype=dtype)
+        _HADAMARD[key] = (_hadamard_unnormalised(n) / n**0.5).to(device=device, dtype=dtype)
     return _HADAMARD[key]
 
 
@@ -138,6 +173,8 @@ class QMoE(nn.Module):
     The router and the shared-expert gate read the BF16 input ``x``; the shared and
     routed experts read ``Q_a(x H)``, and each down projection ``Q_a(H a)``.  ``tap``
     receives ``(x, routing indices)`` of every forward (calibration captures)."""
+
+    has_shared = True  # one shared expert (the generic blocks of qdrift.moe.standard may have none)
 
     def __init__(self, block: nn.Module) -> None:
         super().__init__()
@@ -259,7 +296,7 @@ def rotate_block_(layer: nn.Module) -> None:
     for _, linear in attn_in(layer) + attn_out(layer):
         _rotate_input_(linear.weight.data)
     moe = layer.mlp
-    for linear in (moe.shared_gate, moe.shared_up, moe.shared_down):
+    for linear in (moe.shared_gate, moe.shared_up, moe.shared_down) if moe.has_shared else ():
         _rotate_input_(linear.weight.data)
     for e in range(moe.num_experts):
         _rotate_input_(moe.gate_up.data[e])
@@ -314,8 +351,11 @@ def block_targets(index: int, layer: nn.Module) -> dict[str, list[Target]]:
             return Target(name, lambda: moe.gate_up.data[e, inter:])
         return Target(name, lambda: moe.down.data[e])
 
-    moe_in = [lin("mlp.shared_expert.gate_proj", moe.shared_gate), lin("mlp.shared_expert.up_proj", moe.shared_up)]
-    moe_out = [lin("mlp.shared_expert.down_proj", moe.shared_down)]
+    shared = getattr(moe, "shared_name", "mlp.shared_expert")
+    moe_in, moe_out = [], []
+    if moe.has_shared:
+        moe_in = [lin(f"{shared}.gate_proj", moe.shared_gate), lin(f"{shared}.up_proj", moe.shared_up)]
+        moe_out = [lin(f"{shared}.down_proj", moe.shared_down)]
     for e in range(moe.num_experts):
         moe_in += [expert(e, "gate_proj"), expert(e, "up_proj")]
         moe_out.append(expert(e, "down_proj"))
@@ -397,9 +437,16 @@ class on_device:
                 module.rotated = False
 
 
+def _final(model: nn.Module) -> nn.Module:
+    """The module between the last block and the head: Qwen4's hyper-connection mixer,
+    otherwise the final RMSNorm (qdrift.moe.standard's models)."""
+    inner = model.model
+    return inner.hyper_connection_mixer if hasattr(inner, "hyper_connection_mixer") else inner.norm
+
+
 def _globals(model: nn.Module) -> list[nn.Module]:
     inner = model.model
-    return [inner.embed_tokens, inner.rotary_emb, inner.hyper_connection_mixer, model.lm_head]
+    return [inner.embed_tokens, inner.rotary_emb, _final(model), model.lm_head]
 
 
 def offload_moe(model: nn.Module, device: str) -> None:
@@ -413,8 +460,8 @@ def offload_moe(model: nn.Module, device: str) -> None:
 
 
 def head_logits(model: nn.Module, hidden: torch.Tensor) -> torch.Tensor:
-    """Logits from the last block's hyper-connection state."""
-    return model.lm_head(model.model.hyper_connection_mixer(hidden))
+    """Logits from the last block's state (Qwen4: its hyper-connection state)."""
+    return model.lm_head(_final(model)(hidden))
 
 
 def _move(value: object, device: torch.device | str) -> object:

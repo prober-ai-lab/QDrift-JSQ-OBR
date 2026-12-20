@@ -1,6 +1,6 @@
 # Copyright (c) 2026 QDrift Authors. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Block-sequential OBR / QDrift compression of Qwen4-35B-A3B (docs/moe-derivation.md).
+"""Block-sequential OBR / QDrift compression of the MoE models (docs/moe-derivation.md).
 
 Per decoder block, with the block on the GPU and every other block on the host:
 
@@ -54,13 +54,13 @@ from qdrift.moe.qwen4 import (
     block_targets,
     hadamard,
     head_logits,
-    load_moe,
     move_block,
     offload_moe,
     on_device,
     rotate_block_,
-    wrap_model,
+
 )
+from qdrift.moe.arch import load_moe, wrap_model
 from qdrift.obr.calibrate import capture_calibration_start
 from qdrift.obr.drift import correction, drift_moments
 from qdrift.quant.quantize import qrange
@@ -244,7 +244,7 @@ def compress_moe(
     output_dir: str = "checkpoints",
     name: str | None = None,
 ) -> Path:
-    """Compress Qwen4-35B-A3B (always offloaded) and write checkpoint + sidecar."""
+    """Compress an MoE model (always offloaded) and write checkpoint + sidecar."""
     begin_load = time.time()
     recipe.validate()
     comp = recipe.compensation
@@ -358,7 +358,7 @@ def compress_moe(
         x_c, idx = _capture_moe(layer, hidden_c, kwargs, device)
         z_c = hadamard(x_c.to(device))
         z_f = hadamard(fp["moe"].to(device)) if dual else None
-        if dual:
+        if dual and moe.num_experts:
             fp_idx = torch.topk(F.linear(fp["moe"].to(device), moe.gate.weight).float(), idx.shape[1], dim=-1).indices
             agree = (fp_idx.unsqueeze(-1) == idx.to(device).unsqueeze(-2)).any(-1).float().mean()
             moe_meta["routing_agreement"].append(float(agree))
@@ -372,38 +372,48 @@ def compress_moe(
                 return _empty_inputs(z.shape[1]).to(device)
             return z[members[e].to(device)]
 
-        shared_in, routed_in = groups["moe_in"][:2], groups["moe_in"][2:]
-        pairs = [(shared_in, z_f, z_c)] + [
+        # ``ns`` = 1 with a shared expert (pairs[0]), 0 without (OLMoE).
+        ns = 1 if moe.has_shared else 0
+        shared_in, routed_in = groups["moe_in"][: 2 * ns], groups["moe_in"][2 * ns :]
+        pairs = [(shared_in, z_f, z_c)] if ns else []
+        pairs += [
             (routed_in[2 * e : 2 * e + 2], rows(z_f, e) if dual else None, rows(z_c, e))
             for e in range(moe.num_experts)
         ]
-        gate_up_fp = moe.gate_up.data.clone()
-        shared_fp = (moe.shared_gate.weight.data.clone(), moe.shared_up.weight.data.clone())
-        # ``auto``'s direction and alpha cover the linears that carry the drift term.
-        alpha, info = group_alpha(b, "moe_in", pairs if routed_drift else pairs[:1])
-        for i, (targets, f_in, c_in) in enumerate(pairs):
-            solve(targets, f_in, c_in, alpha if i == 0 or routed_drift else 0.0, info)
+        gate_up_fp = moe.gate_up.data.clone() if moe.num_experts else None
+        shared_fp = (moe.shared_gate.weight.data.clone(), moe.shared_up.weight.data.clone()) if ns else None
+
+        def moe_group(key, pairs):
+            """``auto``'s direction and alpha cover the linears that carry the drift term:
+            the shared expert, and the routed experts in the ``own`` ablation only."""
+            drifting = pairs if routed_drift else pairs[:ns]
+            alpha, info = group_alpha(b, key, drifting) if drifting else (0.0, None)
+            for i, (targets, f_in, c_in) in enumerate(pairs):
+                solve(targets, f_in, c_in, alpha if i < ns or routed_drift else 0.0, info)
+
+        moe_group("moe_in", pairs)
         del pairs
 
         # MoE-out: down inputs from the compressed / full-precision gate and up
         def shared_hidden(z, g, u):
             return hadamard(F.silu(F.linear(z, g)) * F.linear(z, u))
 
-        d_c = shared_hidden(z_c, moe.shared_gate.weight, moe.shared_up.weight)
-        d_f = shared_hidden(z_f, *shared_fp) if dual else None
-        pairs = [(groups["moe_out"][:1], d_f, d_c)]
+        d_c = d_f = None
+        pairs = []
+        if ns:
+            d_c = shared_hidden(z_c, moe.shared_gate.weight, moe.shared_up.weight)
+            d_f = shared_hidden(z_f, *shared_fp) if dual else None
+            pairs.append((groups["moe_out"][:1], d_f, d_c))
         for e in range(moe.num_experts):
             if counts[e] == 0:
                 empty = _empty_inputs(moe.inter).to(device)
-                pairs.append((groups["moe_out"][1 + e : 2 + e], empty if dual else None, empty))
+                pairs.append((groups["moe_out"][ns + e : ns + e + 1], empty if dual else None, empty))
                 continue
             zc_e = z_c[members[e].to(device)]
             c_e = _down_inputs(zc_e, moe.gate_up.data[e])
             f_e = _down_inputs(z_f[members[e].to(device)], gate_up_fp[e].to(device)) if dual else None
-            pairs.append((groups["moe_out"][1 + e : 2 + e], f_e, c_e))
-        alpha, info = group_alpha(b, "moe_out", pairs if routed_drift else pairs[:1])
-        for i, (targets, f_in, c_in) in enumerate(pairs):
-            solve(targets, f_in, c_in, alpha if i == 0 or routed_drift else 0.0, info)
+            pairs.append((groups["moe_out"][ns + e : ns + e + 1], f_e, c_e))
+        moe_group("moe_out", pairs)
         del pairs, z_c, z_f, d_c, d_f, gate_up_fp, shared_fp, x_c, idx, fp
 
         hidden_c = _run(layer, hidden_c, kwargs, device)
@@ -413,9 +423,9 @@ def compress_moe(
         # so it is dropped instead of parked (host memory falls as the run proceeds).
         move_block(layer, "meta")
         torch.cuda.empty_cache()
-        print(f"block {b + 1}/{len(layers)} done, tokens/expert min={min(counts)} "
-              f"median={sorted(counts)[len(counts) // 2]} max={max(counts)} "
-              f"elapsed={time.time() - begin:.0f}s", flush=True)
+        spread = (f"tokens/expert min={min(counts)} median={sorted(counts)[len(counts) // 2]} "
+                  f"max={max(counts)}" if counts else "dense MLP")
+        print(f"block {b + 1}/{len(layers)} done, {spread} elapsed={time.time() - begin:.0f}s", flush=True)
 
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)

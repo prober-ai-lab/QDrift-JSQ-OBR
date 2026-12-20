@@ -1,6 +1,6 @@
 # Copyright (c) 2026 QDrift Authors. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Evaluate Qwen4-35B-A3B checkpoints: the dense models' PPL and zero-shot protocol.
+"""Evaluate MoE checkpoints: the dense models' PPL and zero-shot protocol.
 
 The checkpoint's packed codes are dequantized with the dense evaluation's own reader
 (``make_layer_case`` + ``dequantize_checkpoint_weight``) into the rotated-basis weights;
@@ -22,14 +22,14 @@ from qdrift.compress.recipe import CompressionRecipe
 from qdrift.data.tokenizer import load_tokenizer
 from qdrift.moe.qwen4 import (
     block_targets,
-    load_moe,
     mark_rotated,
     move_block,
     place_on_devices,
     rotate_block_,
     set_activation_bits,
-    wrap_model,
+
 )
+from qdrift.moe.arch import load_moe, wrap_model
 
 __all__ = ["dequantized_weight", "load_compressed_moe", "load_dense_moe"]
 
@@ -89,6 +89,12 @@ def load_compressed_moe(checkpoint: str | Path, devices: list[str], manifest_pat
 def load_dense_moe(model_name: str, devices: list[str], manifest_path: str = "modelzoo/manifest.yaml"):
     """The uncompressed BF16 model on ``devices`` (the FP reference row)."""
     model = load_moe(model_name, manifest_path)
+    if not hasattr(model.model, "hyper_connection_mixer"):
+        # qdrift.moe.standard's DeepSeek-MoE block has no BF16 forward of its own: the
+        # wrapped model, unrotated and without activation quantization, computes W x.
+        wrap_model(model)
+        for layer in model.model.layers:
+            layer.mlp.grouped = True
     place_on_devices(model, devices)
     model.config.use_cache = False
     return model, load_tokenizer(model_name, manifest_path)
