@@ -37,7 +37,10 @@ def _evaluate(model, tokenizer, device: str, args: argparse.Namespace, label: st
             partial(record)
     if args.zeroshot:
         tasks = tuple(task for task in args.lm_eval_tasks.split(",") if task)
-        record["zeroshot"] = zeroshot_eval(model, tokenizer, tasks, batch_size=args.zeroshot_batch_size)
+        raw: dict[str, dict[str, float]] = {}
+        record["zeroshot"] = zeroshot_eval(model, tokenizer, tasks, batch_size=args.zeroshot_batch_size, raw=raw)
+        # Both lm-eval metrics per task, for comparisons with papers that report ``acc``.
+        record["zeroshot_metrics"] = raw
         print(f"{label} zeroshot avg = {record['zeroshot']['avg']:.2f}", flush=True)
     return record
 
