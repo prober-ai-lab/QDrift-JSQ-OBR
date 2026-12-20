@@ -581,6 +581,14 @@ def moe_pairs(runs, model: str = MOE_MODEL) -> list[tuple[str, str, dict, dict]]
     return pairs
 
 
+def _zs_avg(record: dict) -> float:
+    """Zero-shot average over the main tasks only (the OLMoE and DeepSeek-MoE runs also
+    score BoolQ, for the EAQuant table; it stays out of this average)."""
+    scores = record["zeroshot"]
+    keys = [key for key, _ in ZEROSHOT_TASKS if key != "avg"]
+    return sum(float(scores[key]) for key in keys) / len(keys)
+
+
 def moe_reference(model: str = MOE_MODEL) -> dict | None:
     path = FP16_RESULTS / f"{model}__zeroshot.json"
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
@@ -628,7 +636,7 @@ def _moe_table(sections: list[tuple[str | None, dict, list]]) -> str:
             lines += [rf"\multicolumn{{{n + 1}}}{{c}}{{{title}}} \\", r"\midrule"]
         lines += block(r"WikiText-2 PPL $\downarrow$", ref, model_pairs, lambda r: r["ppl"]["wikitext2"], 2, True)
         lines.append(r"\midrule")
-        lines += block(r"Zero-shot average (\%) $\uparrow$", ref, model_pairs, lambda r: r["zeroshot"]["avg"], 1, False)
+        lines += block(r"Zero-shot average (\%) $\uparrow$", ref, model_pairs, _zs_avg, 1, False)
     lines += [r"\bottomrule", r"\end{tabular}"]
     return "\n".join(lines)
 
