@@ -718,39 +718,48 @@ def _eaq_values(record: dict) -> tuple[float, ...] | None:
 
 
 def moe_methods(runs) -> tuple[str, str]:
-    """OLMoE-1B-7B and DeepSeek-MoE-16B at W4A4KV4 without pruning: OBR and QDrift next to
-    the published DuQuant and EAQuant rows (marked), our BF16 row under their FP16 row.
-    Bold: the best compressed value of each column and model."""
+    """OLMoE-1B-7B and DeepSeek-MoE-16B side by side at W4A4KV4 without pruning: WikiText-2
+    perplexity and the five-task average of EAQuant's table for OBR and QDrift next to the
+    published DuQuant and EAQuant rows (marked), our BF16 row under their FP16 row.
+    Bold: the best compressed value of each column."""
     kv4 = T.load_runs(KV4_RESULTS)
-    header = ("Method & MoE-spec. & Wiki2 $\\downarrow$ & " + " & ".join(d for _, d, _ in EAQ_TASKS)
-              + " & Avg $\\uparrow$")
-    blocks = []
-    for model, disp in MOE_MORE:
+    values: dict[str, dict[str, tuple[float, float] | None]] = {}
+    for model, _ in MOE_MORE:
         ref = moe_reference(model)
         obr, qd = T.head_pair(kv4, model, "W4A4", "s0")
-        ours = {name: _eaq_values(r) if r else None for name, r in (("OBR", obr), ("QDrift", qd))}
-        if ref is None or _eaq_values(ref) is None or None in ours.values():
-            raise SystemExit(f"moe_methods: {model} incomplete")
         rep = EAQ_REPORTED[model]
-        rows = {"FP16$^\\dagger$": ("", rep["FP16"]), "BF16 (ours)": ("", _eaq_values(ref))}
-        for name, values in (("DuQuant", rep["DuQuant"]), ("EAQuant", rep["EAQuant"]),
-                             ("OBR", ours["OBR"]), ("QDrift", ours["QDrift"])):
-            label = name + ("$^\\dagger$" if name in rep else "")
-            rows[label] = (r"\checkmark" if MOE_SPECIFIC[name] else "--", values)
-        compressed = [k for k in rows if not k.startswith(("FP16", "BF16"))]
-        best = []
-        for c in range(7):
-            vals = [round(rows[k][1][c], 2) for k in compressed]
-            best.append(min(vals) if c == 0 else max(vals))
-        lines = [rf"\multicolumn{{9}}{{l}}{{\textit{{{disp}}}}}"]
-        for name, (mark, vals) in rows.items():
-            cells = [f"{v:.2f}" for v in vals]
-            if name in compressed:
-                cells = [rf"$\mathbf{{{t}}}$" if round(v, 2) == best[c] else t for c, (v, t) in enumerate(zip(vals, cells))]
-            lines.append(f"{name} & {mark} & " + " & ".join(cells))
-        blocks.append(lines)
-    return "moe_methods", _render("lc" + "c" * 7, header, blocks)
+        full = {"FP16": rep["FP16"], "BF16": _eaq_values(ref) if ref else None,
+                "DuQuant": rep["DuQuant"], "EAQuant": rep["EAQuant"],
+                "OBR": _eaq_values(obr) if obr else None, "QDrift": _eaq_values(qd) if qd else None}
+        if None in full.values():
+            raise SystemExit(f"moe_methods: {model} incomplete")
+        for name, v in full.items():
+            values.setdefault(name, {})[model] = (v[0], v[-1])
+    compressed = ("DuQuant", "EAQuant", "OBR", "QDrift")
+    best = {}
+    for model, _ in MOE_MORE:
+        wt = [round(values[k][model][0], 2) for k in compressed]
+        avg = [round(values[k][model][1], 2) for k in compressed]
+        best[model] = (min(wt), max(avg))
+    head1 = " & & " + " & ".join(rf"\multicolumn{{2}}{{c}}{{{disp}}}" for _, disp in MOE_MORE)
+    rule1 = " ".join(rf"\cmidrule(lr){{{3 + 2 * i}-{4 + 2 * i}}}" for i in range(len(MOE_MORE)))
+    head2 = "Method & MoE-spec. & " + " & ".join(r"Wiki2 $\downarrow$ & Avg $\uparrow$" for _ in MOE_MORE)
+    label = {"FP16": "FP16$^\\dagger$", "BF16": "BF16 (ours)", "DuQuant": "DuQuant$^\\dagger$",
+             "EAQuant": "EAQuant$^\\dagger$", "OBR": "OBR", "QDrift": "QDrift"}
 
+    def row(name: str) -> str:
+        mark = "" if name in ("FP16", "BF16") else (r"\checkmark" if MOE_SPECIFIC[name] else "--")
+        cells = []
+        for model, _ in MOE_MORE:
+            for c, v in enumerate(values[name][model]):
+                t = f"{v:.2f}"
+                cells.append(rf"$\mathbf{{{t}}}$" if name in compressed and round(v, 2) == best[model][c] else t)
+        return f"{label[name]} & {mark} & " + " & ".join(cells) + r" \\"
+
+    lines = [r"\begin{tabular}{lc" + "c" * 2 * len(MOE_MORE) + "}", r"\toprule", head1 + r" \\", rule1,
+             head2 + r" \\", r"\midrule", row("FP16"), row("BF16"), r"\midrule",
+             *(row(n) for n in compressed), r"\bottomrule", r"\end{tabular}"]
+    return "moe_methods", "\n".join(lines)
 
 # --------------------------------------------------------------------------- #
 # Tables A and B -- mask sources and quantization backends (LLaMA-2-7B, seed 42)
