@@ -50,15 +50,20 @@ def _derive_from_a4(recipe: CompressionRecipe, checkpoint) -> None:
     bits never enter compression (activations stay full precision during calibration),
     so the weights are identical and only the evaluation differs.  Hard-link the A4
     tensors and write this recipe's sidecar."""
-    sibling = replace(
-        recipe,
-        activation=replace(recipe.activation, bits=4),
-        kv_cache=replace(recipe.kv_cache, k_bits=4, v_bits=4),
-    )
-    source = CHECKPOINTS_V2 / f"{run_name(sibling)}.safetensors"
-    config = json.loads(source.with_suffix(".json").read_text(encoding="utf-8"))
-    if CompressionRecipe.from_config(config).to_dict() != sibling.to_dict():
-        raise ValueError(f"{source} was not compressed with {run_name(sibling)}'s recipe")
+    # The A4 run carries a 4-bit KV cache except in the unpruned W4A4 setting; neither enters
+    # compression, so either sibling holds the same weights.
+    a4 = replace(recipe, activation=replace(recipe.activation, bits=4))
+    siblings = (replace(a4, kv_cache=replace(recipe.kv_cache, k_bits=4, v_bits=4)), a4)
+    for sibling in siblings:
+        source = CHECKPOINTS_V2 / f"{run_name(sibling)}.safetensors"
+        sidecar = source.with_suffix(".json")
+        if not sidecar.exists():
+            continue
+        config = json.loads(sidecar.read_text(encoding="utf-8"))
+        if CompressionRecipe.from_config(config).to_dict() == sibling.to_dict():
+            break
+    else:
+        raise ValueError(f"no W4A4 checkpoint compressed with {run_name(siblings[0])}'s recipe")
     if not checkpoint.exists():
         os.link(source, checkpoint)
     config.update(recipe.base_config())
