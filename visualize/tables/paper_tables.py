@@ -779,14 +779,14 @@ def moe_methods(runs) -> tuple[str, str]:
         return f"{label} & {mark} & " + " & ".join(cells) + r" \\"
 
     _, wo_disp = next(m for m in MOE_MORE if m[0] == WONLY_MODEL)
-    head1 = r" & & \multicolumn{4}{c}{W4A4KV4} & W4A16"
-    head2 = " & & " + " & ".join(rf"\multicolumn{{2}}{{c}}{{{disp}}}" for _, disp in MOE_MORE) + f" & {wo_disp}"
-    rule2 = r"\cmidrule(lr){3-4} \cmidrule(lr){5-6} \cmidrule(lr){7-7}"
-    head3 = ("Method & MoE-spec. & " + " & ".join(r"Wiki2 $\downarrow$ & Avg $\uparrow$" for _ in MOE_MORE)
+    head1 = (" & & " + " & ".join(rf"\multicolumn{{2}}{{c}}{{{disp}, W4A4KV4}}" for _, disp in MOE_MORE)
+             + f" & {wo_disp}, W4A16")
+    rule1 = r"\cmidrule(lr){3-4} \cmidrule(lr){5-6} \cmidrule(lr){7-7}"
+    head2 = ("Method & MoE-spec. & " + " & ".join(r"Wiki2 $\downarrow$ & Avg $\uparrow$" for _ in MOE_MORE)
              + r" & Wiki2 $\downarrow$")
-    lines = [r"\begin{tabular}{lc" + "c" * 5 + "}", r"\toprule", head1 + r" \\", r"\cmidrule(lr){3-6} \cmidrule(lr){7-7}",
-             head2 + r" \\", rule2, head3 + r" \\", r"\midrule", row("FP16"), row("BF16"), r"\midrule",
-             *(row(n) for n in compressed), r"\bottomrule", r"\end{tabular}"]
+    lines = [r"\begin{tabular}{lc" + "c" * 5 + "}", r"\toprule", head1 + r" \\", rule1, head2 + r" \\",
+             r"\midrule", row("FP16"), row("BF16"), r"\midrule", *(row(n) for n in compressed),
+             r"\bottomrule", r"\end{tabular}"]
     return "moe_methods", "\n".join(lines)
 
 # --------------------------------------------------------------------------- #
