@@ -17,12 +17,12 @@ all at once and without retraining. It builds on OBR's two-stage compensation an
 objective that compensation minimizes.
 
 <p align="center">
-  <img src="figs/png/results__regime_tradeoff__llama2-7b__ppl-and-memory.png" width="88%"
-       alt="Perplexity and weight memory of LLaMA-2-7B under no compression, sparsification only, quantization only, and both"/>
+  <img src="figs/png/results__mixture_grid__llama2-7b__teaser-w4a4.png" width="50%"
+       alt="Layer-optimal against model-optimal correction, and perplexity against sparsity for OBR, the pure asymmetric target and QDrift"/>
   <br/>
-  <sub><em>Pruning or 4-bit quantization alone costs little perplexity on LLaMA-2-7B, but combining
-  them compounds the error, and the memory saving comes from the quantization. QDrift targets this
-  joint regime.</em></sub>
+  <sub><em>Top: each layer alone would correct far more of its drift than the model as a whole
+  wants. Bottom: across sparsity on LLaMA-2-7B W4A4KV4, QDrift stays below OBR, while the pure
+  asymmetric target crosses above it.</em></sub>
 </p>
 
 OBR fits each layer to the input *drifted* by the already compressed prefix, so the drift it
@@ -94,14 +94,11 @@ with a SparseGPT mask and GPTQ on the late half:
   INT4 at prefill and 1.87–3.05× faster at decode.
 
 <p align="center">
-  <img src="figs/png/results__mixture_grid__llama2-7b__alpha-profiles.png" width="46%"
+  <img src="figs/png/results__mixture_grid__llama2-7b__alpha-profiles.png" width="60%"
        alt="Validation perplexity relative to OBR against the asymmetric weight alpha"/>
-  <img src="figs/png/results__mixture_grid__llama2-7b__ppl-vs-sparsity-w4a4.png" width="46%"
-       alt="Perplexity against sparsity for OBR, the pure asymmetric target and QDrift"/>
   <br/>
-  <sub><em>Left: in every swept setting a small asymmetric weight beats OBR (α = 0), and
-  the range of α that does so shrinks as sparsity rises; the pure target (α = 1) is often worse. Right: across sparsity
-  levels, QDrift stays below OBR, while the pure target crosses above it.</em></sub>
+  <sub><em>In every swept setting a small asymmetric weight beats OBR (α = 0), and the range of α
+  that does so shrinks as sparsity rises; the pure target (α = 1) is often worse.</em></sub>
 </p>
 
 <details>

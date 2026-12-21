@@ -3,30 +3,28 @@
 """Figures for QDrift's constant-alpha grid, read from the main campaign results.
 
 Unlike the minitest figures, this script reads ``results/v2/`` run records
-(one per alpha) rather than ``results/minitests/``.
+(one per alpha) rather than ``results/minitests/``.  QDrift is the ``qdrift-auto``
+run (per-layer alpha set by ``--mix-rule auto``); the constant-alpha grid exists for
+LLaMA-2-7B.
 
-QDrift is the ``qdrift-auto`` run (per-layer alpha set by ``--mix-rule auto``); the constant-alpha grid exists for LLaMA-2-7B.
+``teaser`` (Fig. 1)
+    Layer-optimal against model-optimal correction, and QDrift against OBR, the pure
+    target and the best global weight across sparsity (W4A4KV4).
 
-``delta-vs-obr`` (all models)
-    Test perplexity of QDrift and of the pure asymmetric target (alpha = 1),
-    relative to OBR, for every row of the main table.
+``correction-map`` (Fig. 3)
+    Where the pure asymmetric target pays off (LLaMA-2-7B, W4A4KV4 70%) and QDrift's
+    alpha_g against relative depth.
 
 ``alpha-profiles`` (LLaMA-2-7B)
     Validation PPL / OBR along the constant-alpha grid, with QDrift's
     per-layer alpha placed at its mean.
 
-``localization`` (LLaMA-2-7B, W4A4KV4 70%)
-    Test-perplexity change against OBR when the pure asymmetric target is
-    applied to a subset of the layers only (Table 2 as a figure).
-
-    python visualize/plots/mixture_grid.py --model llama2-7b --sweep w4a4
+    python visualize/plots/mixture_grid.py
 """
 
 from __future__ import annotations
 
-import argparse
 import json
-import math
 import re
 import sys
 
@@ -170,16 +168,6 @@ def _draw_ppl_vs_sparsity(ax, model: str, quant: str, pairwise: bool = True,
     return True
 
 
-def ppl_vs_sparsity(model: str, quant: str) -> None:
-    """Test perplexity against sparsity for one bit-width (``_draw_ppl_vs_sparsity``).
-    The pure target crossing above OBR at high sparsity is the overfitting story."""
-    fig, ax = S.plt.subplots(figsize=(3.4, 2.0))
-    if _draw_ppl_vs_sparsity(ax, model, quant):
-        S.save(fig, _name(model, "ppl-vs-sparsity", quant))
-    else:
-        S.plt.close(fig)
-
-
 PROFILE_MODELS = ("llama2-7b",)
 PROFILE_SETTINGS = (
     "w4a16_s50", "w4a16_s70", "w4a4_s50", "w4a4_s60", "w4a4_s70", "w2a16_s50",
@@ -195,11 +183,6 @@ def _layer_local_steps() -> list[float]:
     import paper_numbers as N  # noqa: E402  (tables dir is on sys.path)
 
     return [s["held"] for s in N.feasible_summary()]
-
-
-# Teaser panel (a): three settings, labelled on the curve (alpha, ratio offset in points).
-TEASER_SETTINGS = {"w4a4_s50": (0.75, (2, 4)), "w4a4_s70": (0.25, (4, -12)),
-                   "w2a16_s50": (0.75, (2, -11))}
 
 
 def _draw_alpha_profile(ax, model: str, held: list[float],
@@ -364,90 +347,7 @@ def teaser(model: str = "llama2-7b", quant: str = "w4a4") -> None:
     S.save(fig, f"results__mixture_grid__{model}__teaser-{quant}")
 
 
-MODEL_TITLE = {"llama2-7b": "LLaMA-2-7B", "llama3.1-8b": "LLaMA-3.1-8B"}
 WORSE = "#e34948"
-
-
-def _sparsity_tick(pattern: str) -> str:
-    """``s70`` -> ``70%``; 4:8 patterns -> ``4:8p`` (every layer) / ``4:8m`` (mixed)."""
-    if pattern.startswith("4to8"):
-        return P._nm_label(pattern, "4:8p", "4:8m")
-    return rf"{pattern[1:]}\%"
-
-
-def delta_vs_obr() -> None:
-    """QDrift against OBR on the same mixed set, every main-table row.
-
-    One panel per model on a shared log axis of test PPL / OBR (mixed set), so OBR
-    on the mixed set is 1.  The filled circle is QDrift, labelled with its change; the
-    hollow square is OBR under its own WikiText-2 protocol.
-    """
-    runs = T.load_runs()
-    models = list(dict.fromkeys(m for m, _, _ in P.MAIN_SPEC))
-    widths = [sum(m == model for m, _, _ in P.MAIN_SPEC) for model in models]
-    fig, axes = S.plt.subplots(
-        1, len(models), figsize=(7.7, 2.0), sharey=True, squeeze=False,
-        gridspec_kw={"width_ratios": widths},
-    )
-    for ax, model in zip(axes[0], models):
-        ticks, groups = [], {}
-        prev = None  # (ratio, staggered) of the left neighbour's label
-        for x, (_, bits, pattern) in enumerate(
-            spec for spec in P.MAIN_SPEC if spec[0] == model
-        ):
-            ticks.append(_sparsity_tick(pattern))
-            groups.setdefault(bits, []).append(x)
-            own, sel = T.head_pair(runs, model, bits, pattern)
-            obr = runs.get((model, bits, pattern, P.MIX), {}).get("seq")
-            if obr is None:
-                continue
-            base = obr["ppl"]["wikitext2"]
-            if own is not None:
-                ax.plot(x, own["ppl"]["wikitext2"] / base, marker="s", markersize=4,
-                        linestyle="none", markerfacecolor="white",
-                        markeredgecolor=S.COMP_COLOR["obr"])
-            if sel is None:
-                print(f"  pending delta-vs-obr point {model} {bits} {pattern}")
-                continue
-            ratio = sel["ppl"]["wikitext2"] / base
-            ax.plot(x, ratio, marker="o", markersize=5, linestyle="none",
-                    color=S.COMP_COLOR["drift"])
-            # Two labels at about the same height would run into each other:
-            # drop the right one below its neighbour.
-            stagger = (prev is not None and not prev[1]
-                       and abs(math.log(ratio / prev[0])) < 0.06)
-            pct = 100 * (ratio - 1)
-            ax.annotate(rf"${pct:+.0f}$\%" if abs(pct) >= 1 else rf"${pct:+.1f}$\%", (x, ratio),
-                        textcoords="offset points", xytext=(0, -17 if stagger else -10),
-                        ha="center", fontsize=6, color=S.INK_2)
-            prev = (ratio, stagger)
-        ax.axhline(1.0, color=S.COMP_COLOR["obr"], linewidth=1.0)
-        ax.set_xticks(range(len(ticks)), ticks)
-        ax.set_xlim(-0.6, len(ticks) - 0.4)
-        ax.tick_params(axis="x", labelsize=6)
-        for label, xs in groups.items():
-            ax.annotate(T.BITS_LABEL[label].replace(" g128", ""), ((xs[0] + xs[-1]) / 2, -0.17), xycoords=("data", "axes fraction"),
-                        ha="center", va="top", fontsize=6, color=S.INK_2)
-            ax.annotate("", (xs[0] - 0.3, -0.15), (xs[-1] + 0.3, -0.15),
-                        xycoords=("data", "axes fraction"),
-                        arrowprops={"arrowstyle": "-", "color": S.AXIS, "linewidth": 0.8})
-        S.panel_label(ax, P.MODEL_DISP[model])
-    ax = axes[0][0]
-    ax.set_yscale("log")
-    ax.set_ylim(0.21, 2.5)
-    ax.set_yticks([0.3, 0.5, 0.7, 1.0, 1.5, 2.0])
-    ax.yaxis.set_major_formatter(FormatStrFormatter("%g"))
-    ax.yaxis.set_minor_formatter(NullFormatter())
-    ax.set_ylabel("test PPL / OBR (mixed set = 1)")
-    handles = [
-        S.plt.Line2D([], [], color=S.COMP_COLOR["drift"], marker="o", linestyle="none",
-                     label="QDrift (mixed set)"),
-        S.plt.Line2D([], [], color=S.COMP_COLOR["obr"], marker="s", linestyle="none",
-                     markerfacecolor="white", label="OBR (own WikiText-2 protocol)"),
-    ]
-    fig.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, -0.06),
-               ncol=2, frameon=False)
-    S.save(fig, "results__mixture_grid__all__delta-vs-obr")
 
 
 LOCALIZATION_ORDER = (
@@ -522,21 +422,6 @@ def _draw_localization(axes, records: dict, panels: list[list[str]],
     axes[-1].set_xlabel(r"test PPL change vs. OBR (\%)")
 
 
-def localization() -> None:
-    """Change of test PPL against OBR with the pure target on a subset of layers."""
-    found = _localization_records()
-    if found is None:
-        return
-    records, labels = found
-    panels = _localization_panels(labels)
-    fig, axes = S.plt.subplots(
-        len(panels), 1, figsize=(2.75, 2.1), sharex=True, squeeze=False,
-        gridspec_kw={"height_ratios": [len(p) for p in panels], "hspace": 0.12},
-    )
-    _draw_localization(list(axes[:, 0]), records, panels)
-    S.save(fig, "results__mixture_grid__llama2-7b__localization-w4a4-s70")
-
-
 # QDrift's alpha_g against depth: the settings of paper_numbers.ALPHA_PROFILE_SPEC.
 ALPHA_PROFILE_MODELS = tuple(P.MODEL_DISP)
 
@@ -584,19 +469,6 @@ def _draw_alpha_depth(axes, profiles: dict, bins: int = 4, xlabel_axes=None,
         ax.set_xlabel("relative depth")
     for ax in (ylabel_axes if ylabel_axes is not None else axes[:1]):
         ax.set_ylabel(r"$\alpha_g$")
-
-
-def alpha_depth(bits: str = "W4A4", pattern: str = "s70", bins: int = 4) -> None:
-    """alpha_g chosen by QDrift against depth, one panel per layer group, on relative depth
-    so that 32- and 40-block models share an axis (mixed calibration, seed 42)."""
-    profiles = _alpha_profiles(bits, pattern)
-    if not profiles:
-        print("alpha_depth: no QDrift run with per-layer weights, skipping")
-        return
-    fig, axes = S.plt.subplots(1, len(T.ALPHA_GROUPS), figsize=(6.9, 1.45), sharey=True)
-    _draw_alpha_depth(list(axes), profiles, bins)
-    axes[-1].legend(loc="upper right", fontsize=6.5, frameon=False)
-    S.save(fig, f"results__mixture_grid__all__alpha-vs-depth-{bits.lower()}-{pattern}")
 
 
 def correction_map(bits: str = "W4A4", pattern: str = "s70") -> None:
@@ -649,19 +521,11 @@ def _pretty(setting: str) -> str:
     return rf"{bits}, {int(sp)}\% sparsity" if sp.isdigit() else bits
 
 
-def _name(model: str, content: str, setting: str) -> str:
-    return f"results__mixture_grid__{model}__{content}-{setting.replace('_', '-')}"
-
-
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--model", default="llama2-7b")
-    parser.add_argument(
-        "--sweep", default="w4a4", help="bit-width tag of the PPL-vs-sparsity figure"
-    )
-    args = parser.parse_args()
     S.setup()
-    ppl_vs_sparsity(args.model, args.sweep)
+    teaser()
+    correction_map()
+    alpha_profiles()
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # Copyright (c) 2026 QDrift Authors. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Regenerate every figure the paper uses, into ``figs/`` and ``figs/pdf/``.
+"""Regenerate every figure the paper uses, into ``figs/png/`` and ``figs/pdf/``.
 
 A thin driver over the figure modules in this directory so the whole figure set
 can be rebuilt with one command (the table counterpart is
@@ -10,12 +10,9 @@ can be rebuilt with one command (the table counterpart is
     python visualize/plots/paper_figures.py           # build all
     python visualize/plots/paper_figures.py --only drift
 
-Figure -> paper (2026-12-05):
-    teaser (Fig. 1) · pipeline (Fig. 2) · correction_map (Fig. 3: localization + alpha_g)
-    · drift (App. A: drift-and-error-split, cancellable-and-heldout) · feasible (App. C)
-    · pairwise (App. E) · alpha_profiles (App. H) · quality_at_cost (App. K).
-    Built but not in the paper: regime, deploy, delta_vs_obr, localization, alpha_depth,
-    ppl_vs_sparsity (their content is in the figures above or in tables).
+Figure -> paper: teaser (Fig. 1) · pipeline (Fig. 2) · correction_map (Fig. 3)
+· drift (App. A) · feasible (App. C) · pairwise · alpha_profiles · alpha_specificity
+· drift_formats · quality_at_cost · moe_drift (App. P).
 """
 
 from __future__ import annotations
@@ -32,10 +29,10 @@ import feasible_correction as feasible  # noqa: E402
 import mixture_grid as grid  # noqa: E402
 import pairwise_layout as pairwise  # noqa: E402
 import qdrift_pipeline as pipeline  # noqa: E402
-import regime_tradeoff as regime  # noqa: E402
 import deploy_formats as deploy  # noqa: E402
 import alpha_specificity as specificity  # noqa: E402
 import drift_formats  # noqa: E402
+import moe_drift_estimation as moe_drift  # noqa: E402
 
 
 def build_drift() -> None:
@@ -50,28 +47,18 @@ def build_drift() -> None:
         sys.argv = argv
 
 
-def build_ppl_vs_sparsity() -> None:
-    """Figure 7: perplexity against sparsity for W4A4 (LLaMA-2-7B)."""
-    grid.ppl_vs_sparsity("llama2-7b", "w4a4")
-
-
 BUILDERS = {
-    "regime": regime.main,
-    "drift": build_drift,
-    "pipeline": pipeline.main,
-    "pairwise": pairwise.main,
-    "ppl_vs_sparsity": build_ppl_vs_sparsity,
-    "alpha_profiles": grid.alpha_profiles,
-    "delta_vs_obr": grid.delta_vs_obr,
-    "deploy": deploy.main,
-    "quality_at_cost": deploy.quality_at_cost,
-    "localization": grid.localization,
-    "alpha_depth": grid.alpha_depth,
-    "correction_map": grid.correction_map,
     "teaser": grid.teaser,
+    "pipeline": pipeline.main,
+    "correction_map": grid.correction_map,
+    "drift": build_drift,
     "feasible": lambda: feasible.feasible_figure("llama2-7b"),
+    "pairwise": pairwise.main,
+    "alpha_profiles": grid.alpha_profiles,
     "alpha_specificity": specificity.groups_figure,
     "drift_formats": drift_formats.formats_figure,
+    "quality_at_cost": deploy.quality_at_cost,
+    "moe_drift": moe_drift.heldout_figure,
 }
 
 
