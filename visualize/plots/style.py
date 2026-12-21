@@ -5,7 +5,7 @@
 Every figure is written twice under one name: ``figs/png/<name>.png`` and
 ``figs/pdf/<name>.pdf``.  Names are flat and descriptive,
 ``<origin>__<producer>__<model>__<content>``, e.g.
-``minitest__drift_accumulation__llama2-7b__input-drift-vs-depth``.
+``minitest__drift_accumulation__llama2-7b__drift-and-error-split``.
 """
 
 from __future__ import annotations
@@ -21,8 +21,6 @@ import matplotlib
 matplotlib.use("Agg")
 
 import matplotlib.pyplot as plt  # noqa: E402
-import numpy as np  # noqa: E402
-from matplotlib.colors import LinearSegmentedColormap  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 # Cached result records; QDRIFT_RESULTS overrides ``results/`` (see tablekit.RESULTS).
@@ -40,28 +38,12 @@ AXIS = "#c3c2b7"
 NEUTRAL = "#f0efec"
 # Ordinal blue ramp (steps 250..700) for ordered series such as bit widths.
 BLUE_RAMP = ("#86b6ef", "#3987e5", "#1c5cab", "#0d366b")
-# Diverging: blue = negative (absorbed), gray midpoint, red = positive.
-DIVERGING = LinearSegmentedColormap.from_list(
-    "qdrift_div",
-    ["#0d366b", "#2a78d6", "#9ec5f4", NEUTRAL, "#f2a3a2", "#e34948", "#8f1f1e"],
-)
 
 # The minitests' "drift" run is the pure asymmetric target (alpha = 1), not QDrift's per-group
 # weights, so it is labelled as the full correction.
 COMP_LABEL = {"none": "no compensation", "obr": "OBR", "drift": r"full correction ($\alpha{=}1$)"}
 COMP_COLOR = {"none": MUTED, "obr": SERIES[0], "drift": SERIES[1]}
-GRID_LABEL = {"midrise": "mid-rise", "midtread": "mid-tread"}
-GRID_COLOR = {"midrise": SERIES[0], "midtread": SERIES[1]}
 TYPE_ORDER = ("q", "k", "v", "o", "gate", "up", "down")
-
-
-def bit_color(bits: int, all_bits: Sequence[int]) -> str:
-    """Darker for more bits; spread over the ordinal ramp."""
-    ordered = sorted(all_bits)
-    if len(ordered) == 1:
-        return BLUE_RAMP[2]
-    position = ordered.index(bits) / (len(ordered) - 1)
-    return BLUE_RAMP[round(position * (len(BLUE_RAMP) - 1))]
 
 
 # All text is typeset by LaTeX in the paper's fonts, never by mathtext; write "%" as "\\%".
@@ -163,12 +145,6 @@ def save(fig: plt.Figure, name: str) -> None:
     fig.savefig(pdf, bbox_inches="tight", metadata={"CreationDate": None})  # reproducible bytes
     plt.close(fig)
     print(f"wrote {png.relative_to(ROOT)} and {pdf.relative_to(ROOT)}")
-
-
-def geomean(values: Iterable[float]) -> float:
-    """Geometric mean of the positive values."""
-    array = np.asarray([v for v in values if v is not None and v > 0], dtype=float)
-    return float(np.exp(np.log(array).mean())) if array.size else float("nan")
 
 
 def panel_label(ax: plt.Axes, text: str) -> None:

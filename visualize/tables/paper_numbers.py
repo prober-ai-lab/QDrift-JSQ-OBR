@@ -114,7 +114,6 @@ import tablekit as T  # noqa: E402
 from drift_accumulation import PAPER_INPUT as MINITEST  # noqa: E402
 
 MOE_DRIFT_MINITEST = "moe_drift_estimation__qwen4-35b-a3b__c512x512__blocks__obr-s70.json"
-from regime_tradeoff import regimes  # noqa: E402
 
 OUT = T.TABLES / "tex" / "numbers.tex"
 TASKS = [key for key, _ in P.ZEROSHOT_TASKS if key != "avg"]
@@ -588,14 +587,14 @@ def grid_numbers(n: Numbers) -> None:
 
 
 def efficiency_numbers(n: Numbers) -> None:
-    r, mem = regimes()
-    for key, (_, ppl, _) in zip(("dense", "sparse", "quant", "joint"), r):
-        n[f"regime/{key}"] = f"{ppl:.2f}"
-    n["mem/fp16"], n["mem/w4a4"] = f"{mem['fp16'] / 1e9:.1f}", f"{mem['w4a4'] / 1e9:.1f}"
-    n["mem/ratio"] = f"{mem['fp16'] / mem['w4a4']:.1f}"
-    n["mem/fp16-peak"] = f"{mem['fp16_peak'] / 1e9:.1f}"
-    n["mem/w4a4-peak"] = f"{mem['w4a4_peak'] / 1e9:.1f}"
-    n["mem/peak-ratio"] = f"{mem['fp16_peak'] / mem['w4a4_peak']:.1f}"
+    # LLaMA-2-7B W4A4KV4 50% OBR benchmark run: dense, quantized-only and joint perplexity.
+    paths = sorted(P.BENCH.glob("llama2-7b__0.5w4a4kv4__*__obr__*__ppl.json"))
+    if len(paths) != 1:
+        raise SystemExit(f"expected one LLaMA-2-7B ppl benchmark, found {len(paths)}")
+    run = next(iter(json.loads(paths[0].read_text(encoding="utf-8"))["runs"].values()))
+    for key, value in run["accuracy"]["ppl"]["wikitext2"].items():
+        if key in ("dense", "quant", "joint"):
+            n[f"regime/{key}"] = f"{value:.2f}"
     for model in P.MODEL_DISP:
         base1, base16 = P.load_format(model, "fp16", 1), P.load_format(model, "fp16", 16)
         for fmt, _ in P.FORMATS:

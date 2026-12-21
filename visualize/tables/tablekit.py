@@ -218,11 +218,6 @@ def group_alphas(record: dict) -> dict[tuple[int, str], float] | None:
     return out or None
 
 
-def grid_size(tags: dict[str, dict]) -> int:
-    """Number of constant-alpha grid points (OBR included) evaluated at seed 42."""
-    return sum(1 for t in tags if "@" not in t and t != AUTO_TAG)
-
-
 def select(tags: dict[str, dict]) -> tuple[dict | None, dict | None, dict | None]:
     """Return ``(obr, pure, selected)`` records for one constant-alpha grid (seed 42
     only; QDrift's run is not a grid point).
@@ -244,15 +239,6 @@ def select(tags: dict[str, dict]) -> tuple[dict | None, dict | None, dict | None
     return obr, seed42.get("qdrift"), selected
 
 
-def seeds_of(tags: dict[str, dict], base_tag: str) -> list[float]:
-    """Test PPLs of one calibration tag across every available seed."""
-    out = []
-    for tag, record in tags.items():
-        if tag == base_tag or tag.startswith(f"{base_tag}@"):
-            out.append(record["ppl"]["wikitext2"])
-    return sorted(out)
-
-
 # --------------------------------------------------------------------------- #
 # Cell formatting
 # --------------------------------------------------------------------------- #
@@ -272,16 +258,6 @@ def delta_vs_obr(record: dict, obr: dict) -> float:
     the cell; selection still happens on validation (noted in the caption).
     """
     return 100.0 * (record["ppl"]["wikitext2"] - obr["ppl"]["wikitext2"]) / obr["ppl"]["wikitext2"]
-
-
-def qdrift_cell(record: dict, obr: dict, bold: bool = True) -> str:
-    """``test (val)`` (bold when ``bold``) with the test-relative delta as a subscript.
-
-    The delta is written in parentheses so it reads ``7.37 (7.47)`` with a
-    small ``(-4.8%)`` subscript, and never looks detached from the number.
-    """
-    text = r"\textbf{%s}" % ppl_cell(record) if bold else ppl_cell(record)
-    return r"%s$_{(%+.1f\%%)}$" % (text, delta_vs_obr(record, obr))
 
 
 def mean_sd(values: list[float]) -> tuple[float, float]:

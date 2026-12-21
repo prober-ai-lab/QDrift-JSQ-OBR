@@ -18,7 +18,7 @@ run on LLaMA-2-7B only, where ``grid_vs_prec`` and ``alpha_sweep`` compare it wi
 Name -> paper table:
     main_results · grid_vs_prec · seed_robustness · alpha_sweep · mask_selection
     · gemm_efficiency · deploy_efficiency · compression_time · asymmetric_overfit
-    · localization · zeroshot · zeroshot_full · mask_sources
+    · localization · zeroshot_full · mask_sources
     · quant_backends_s70 · calibration_ablation · moe_results · moe_more_results · moe_methods
 
 Every comparison against OBR in the main tables pairs OBR on its own WikiText-2 protocol
@@ -471,14 +471,11 @@ def _render(colspec: str, header: str, blocks: list[list[str]]) -> str:
 
 
 # --------------------------------------------------------------------------- #
-# Table 3c / F1 -- zero-shot accuracy per task, OBR vs the selected mixture
+# Appendix -- zero-shot accuracy per task, OBR vs QDrift
 # --------------------------------------------------------------------------- #
 ZEROSHOT_TASKS = (("piqa", "PIQA"), ("hellaswag", "HellaS."), ("arc_easy", "ARC-e"),
                   ("arc_challenge", "ARC-c"), ("winogrande", "Wino."),
                   ("lambada_openai", "LAMB."), ("avg", "Avg."))
-# Main text: the deployable layout and the two ends of the bit-width range.
-ZEROSHOT_MAIN = {("W4A4", "s50"), ("W4A4", "4to8p-obs"),
-                 ("W2A16", "s50")}
 
 
 FP16_RESULTS = T.RESULTS / "fp16"
@@ -495,14 +492,12 @@ def _fp16_zeroshot_row(model: str) -> list[str]:
     return [" & ".join([MODEL_DISP[model], "FP16 reference", "dense", *cells])]
 
 
-def _zeroshot_rows(runs, keep) -> list[list[str]]:
+def _zeroshot_rows(runs) -> list[list[str]]:
     """Two rows (OBR, QDrift) per setting, one block per model; in every column
     the higher accuracy of the pair is bold (zero-shot is not uniformly in
     QDrift's favor).  Settings without a ``zeroshot`` field are skipped."""
     blocks: dict[str, list[str]] = {}
     for model, bits, pattern in MAIN_SPEC:
-        if not keep(bits, pattern):
-            continue
         obr, sel = T.head_pair(runs, model, bits, pattern)
         oz, sz = (obr or {}).get("zeroshot"), (sel or {}).get("zeroshot")
         if not oz:
@@ -532,26 +527,16 @@ def _zeroshot_rows(runs, keep) -> list[list[str]]:
     return list(blocks.values())
 
 
-def _zeroshot_table(runs, keep) -> str:
-    header = "Model & Setting & Method & " + " & ".join(label for _, label in ZEROSHOT_TASKS)
-    return _render("lll" + "c" * len(ZEROSHOT_TASKS), header, _zeroshot_rows(runs, keep))
-
-
-def zeroshot(runs) -> tuple[str, str]:
-    """Main-text zero-shot table: W4A4 50%, pairwise 4:8 and W2A16 per model."""
-    return "zeroshot", _zeroshot_table(runs, lambda b, p: (b, p) in ZEROSHOT_MAIN)
-
-
 def zeroshot_full(runs) -> tuple[str, str]:
     """Appendix zero-shot table: every row of Table 3."""
-    return "zeroshot_full", _zeroshot_table(runs, lambda b, p: True)
+    header = "Model & Setting & Method & " + " & ".join(label for _, label in ZEROSHOT_TASKS)
+    return "zeroshot_full", _render("lll" + "c" * len(ZEROSHOT_TASKS), header, _zeroshot_rows(runs))
 
 
 # --------------------------------------------------------------------------- #
 # Appendix -- the Mixture-of-Experts exploration (Qwen4-35B-A3B)
 # --------------------------------------------------------------------------- #
 MOE_MODEL = "qwen4-35b-a3b"
-MOE_DISP = "Qwen4-35B-A3B"
 MOE_SPEC = (("W4A4", "s50"), ("W4A4", "s60"), ("W4A4", "s70"), ("W4A4", "4to8p-obs"),
             ("W4A16", "s50"), ("W4A16", "s70"), ("W2A16", "s50"))
 
@@ -1035,7 +1020,6 @@ BUILDERS = {
     "compression_time": compression_time,
     "asymmetric_overfit": asymmetric_overfit,
     "localization": localization,
-    "zeroshot": zeroshot,
     "zeroshot_full": zeroshot_full,
     "calibration_ablation": calibration_ablation,
     "moe_results": moe_results,
