@@ -73,7 +73,7 @@ Keys are ``/``-separated; ``<m>`` is a model id (``llama2-7b``, ``llama3.1-8b``,
     moe/rho-{own-held,own-fit,down-held,shared-held,attn-held}  held-out / fitting drift-term ratio at alpha 1/2
     moex/<m>/{done,ppl-wins,c4-wins,zs-wins}          OLMoE-1B-7B / DeepSeek-MoE-16B (m = olmoe, deepseek): settings, QDrift wins
     moex/<m>/{experts,topk,tokens}                    routed experts, experts per token, mean calibration tokens per expert
-    moex/<m>/meth/<method>-{wt,avg}                   W4A4KV4 without pruning, EAQuant's five tasks (method = qd, obr, eaq, duq)
+    moex/<m>/meth/<method>-{wt,avg}, moex/deepseek/wo/<method>                   W4A4KV4 without pruning, EAQuant's five tasks (method = qd, obr, eaq, duq)
     <m>/<s>/c4/{obr,obr-mix,qd}, <m>/fp16/c4          C4 validation PPL (GPTQ protocol), main rows + FP16
     c4/{qd-wins,settings}                             main rows where QDrift has the lowest C4 PPL of the three
     fam/<m>/<s>/{obr,obr-mix,qd}/{wt,c4,zs}           Mistral-7B / Qwen3-8B rows; fam/<m>/fp16/{wt,c4}
@@ -744,6 +744,14 @@ def moex_numbers(n: Numbers, runs) -> None:
             if values is not None:
                 n[f"moex/{key}/meth/{method}-wt"] = f"{values[0]:.2f}"
                 n[f"moex/{key}/meth/{method}-avg"] = f"{values[-1]:.2f}"
+        if model == P.WONLY_MODEL:
+            obr_w, qd_w = T.head_pair(T.load_runs(P.WONLY_RESULTS), model, "W4A16", "s0")
+            wo = {"qd": qd_w and qd_w["ppl"]["wikitext2"], "obr": obr_w and obr_w["ppl"]["wikitext2"],
+                  "gptq": P.MOEQ_REPORTED["GPTQ"], "awq": P.MOEQ_REPORTED["AWQ"],
+                  "mqg": P.MOEQ_REPORTED["MoEQuant (GPTQ)"], "mqa": P.MOEQ_REPORTED["MoEQuant (AWQ)"]}
+            for method, value in wo.items():
+                if value:
+                    n[f"moex/{key}/wo/{method}"] = f"{value:.2f}"
 
 
 # --------------------------------------------------------------------------- #

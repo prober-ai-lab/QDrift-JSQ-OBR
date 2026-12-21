@@ -704,8 +704,16 @@ EAQ_REPORTED = {
         "EAQuant": (7.06, 44.03, 72.90, 71.35, 78.89, 67.96, 67.02),
     },
 }
-MOE_SPECIFIC = {"DuQuant": False, "EAQuant": True, "OBR": False, "QDrift": False}
+# Weight-only 4-bit rows on DeepSeek-MoE-16B (MoEQuant, arXiv 2505.03804v1, Table 1; per-channel
+# symmetric weights as ours): WikiText-2 PPL.  MoEQuant adds expert-balanced self-sampling and
+# affinity-guided quantization on top of GPTQ or AWQ; our rows derive from the unpruned W4A4
+# checkpoints (results/wonly).
+MOEQ_REPORTED = {"FP16": 6.51, "GPTQ": 6.66, "AWQ": 6.80, "MoEQuant (GPTQ)": 6.78, "MoEQuant (AWQ)": 6.94}
+MOE_SPECIFIC = {"DuQuant": False, "EAQuant": True, "GPTQ": False, "AWQ": False, "MoEQuant (GPTQ)": True,
+                "MoEQuant (AWQ)": True, "OBR": False, "QDrift": False}
 KV4_RESULTS = T.RESULTS / "kv4"
+WONLY_RESULTS = T.RESULTS / "wonly"
+WONLY_MODEL = "deepseek-moe-16b"
 
 
 def _eaq_values(record: dict) -> tuple[float, ...] | None:
@@ -718,46 +726,66 @@ def _eaq_values(record: dict) -> tuple[float, ...] | None:
 
 
 def moe_methods(runs) -> tuple[str, str]:
-    """OLMoE-1B-7B and DeepSeek-MoE-16B side by side at W4A4KV4 without pruning: WikiText-2
-    perplexity and the five-task average of EAQuant's table for OBR and QDrift next to the
-    published DuQuant and EAQuant rows (marked), our BF16 row under their FP16 row.
-    Bold: the best compressed value of each column."""
+    """Published MoE quantization methods against OBR and QDrift, without pruning.  W4A4KV4 on
+    OLMoE-1B-7B and DeepSeek-MoE-16B (WikiText-2 perplexity and the five-task average of
+    EAQuant's table; DuQuant and EAQuant as reported by EAQuant) and weight-only W4A16 on
+    DeepSeek-MoE-16B (WikiText-2; GPTQ, AWQ and MoEQuant as reported by MoEQuant).  Our BF16
+    row sits under the reported FP16 row.  Bold: the best compressed value of each column."""
     kv4 = T.load_runs(KV4_RESULTS)
-    values: dict[str, dict[str, tuple[float, float] | None]] = {}
+    obr_w, qd_w = T.head_pair(T.load_runs(WONLY_RESULTS), WONLY_MODEL, "W4A16", "s0")
+    if not (obr_w and qd_w):
+        raise SystemExit("moe_methods: weight-only DeepSeek-MoE-16B rows incomplete")
+    order = ("FP16", "BF16", "DuQuant", "EAQuant", "GPTQ", "AWQ", "MoEQuant (GPTQ)", "MoEQuant (AWQ)",
+             "OBR", "QDrift")
+    cols: dict[str, list[float | None]] = {name: [] for name in order}
     for model, _ in MOE_MORE:
         ref = moe_reference(model)
         obr, qd = T.head_pair(kv4, model, "W4A4", "s0")
         rep = EAQ_REPORTED[model]
-        full = {"FP16": rep["FP16"], "BF16": _eaq_values(ref) if ref else None,
-                "DuQuant": rep["DuQuant"], "EAQuant": rep["EAQuant"],
-                "OBR": _eaq_values(obr) if obr else None, "QDrift": _eaq_values(qd) if qd else None}
-        if None in full.values():
+        a4 = {"FP16": rep["FP16"], "BF16": _eaq_values(ref) if ref else None, "DuQuant": rep["DuQuant"],
+              "EAQuant": rep["EAQuant"], "OBR": _eaq_values(obr) if obr else None,
+              "QDrift": _eaq_values(qd) if qd else None}
+        if None in a4.values():
             raise SystemExit(f"moe_methods: {model} incomplete")
-        for name, v in full.items():
-            values.setdefault(name, {})[model] = (v[0], v[-1])
-    compressed = ("DuQuant", "EAQuant", "OBR", "QDrift")
-    best = {}
-    for model, _ in MOE_MORE:
-        wt = [round(values[k][model][0], 2) for k in compressed]
-        avg = [round(values[k][model][1], 2) for k in compressed]
-        best[model] = (min(wt), max(avg))
-    head1 = " & & " + " & ".join(rf"\multicolumn{{2}}{{c}}{{{disp}}}" for _, disp in MOE_MORE)
-    rule1 = " ".join(rf"\cmidrule(lr){{{3 + 2 * i}-{4 + 2 * i}}}" for i in range(len(MOE_MORE)))
-    head2 = "Method & MoE-spec. & " + " & ".join(r"Wiki2 $\downarrow$ & Avg $\uparrow$" for _ in MOE_MORE)
-    label = {"FP16": "FP16$^\\dagger$", "BF16": "BF16 (ours)", "DuQuant": "DuQuant$^\\dagger$",
-             "EAQuant": "EAQuant$^\\dagger$", "OBR": "OBR", "QDrift": "QDrift"}
+        for name in order:
+            cols[name] += [a4[name][0], a4[name][-1]] if name in a4 else [None, None]
+    bf16 = moe_reference(WONLY_MODEL)
+    wo = {**MOEQ_REPORTED, "BF16": bf16["ppl"]["wikitext2"], "OBR": obr_w["ppl"]["wikitext2"],
+          "QDrift": qd_w["ppl"]["wikitext2"]}
+    for name in order:
+        cols[name].append(wo.get(name))
+    reported = {"DuQuant", "EAQuant", "GPTQ", "AWQ", "MoEQuant (GPTQ)", "MoEQuant (AWQ)"}
+    compressed = [n for n in order if n not in ("FP16", "BF16")]
+    lower = (True, False, True, False, True)
+    best = []
+    for c, low in enumerate(lower):
+        vals = [round(cols[n][c], 2) for n in compressed if cols[n][c] is not None]
+        best.append(min(vals) if low else max(vals))
 
     def row(name: str) -> str:
-        mark = "" if name in ("FP16", "BF16") else (r"\checkmark" if MOE_SPECIFIC[name] else "--")
+        if name == "FP16":
+            label = "FP16$^{\\dagger\\ddagger}$"
+        else:
+            label = name + ("$^\\dagger$" if name in ("DuQuant", "EAQuant") else
+                            "$^\\ddagger$" if name in reported else "") + (" (ours)" if name == "BF16" else "")
+        mark = r"\checkmark" if MOE_SPECIFIC.get(name) else ""
         cells = []
-        for model, _ in MOE_MORE:
-            for c, v in enumerate(values[name][model]):
-                t = f"{v:.2f}"
-                cells.append(rf"$\mathbf{{{t}}}$" if name in compressed and round(v, 2) == best[model][c] else t)
-        return f"{label[name]} & {mark} & " + " & ".join(cells) + r" \\"
+        for c, v in enumerate(cols[name]):
+            if v is None:
+                cells.append("--")
+                continue
+            t = f"{v:.2f}"
+            cells.append(rf"$\mathbf{{{t}}}$" if name in compressed and round(v, 2) == best[c] else t)
+        return f"{label} & {mark} & " + " & ".join(cells) + r" \\"
 
-    lines = [r"\begin{tabular}{lc" + "c" * 2 * len(MOE_MORE) + "}", r"\toprule", head1 + r" \\", rule1,
-             head2 + r" \\", r"\midrule", row("FP16"), row("BF16"), r"\midrule",
+    _, wo_disp = next(m for m in MOE_MORE if m[0] == WONLY_MODEL)
+    head1 = r" & & \multicolumn{4}{c}{W4A4KV4} & W4A16"
+    head2 = " & & " + " & ".join(rf"\multicolumn{{2}}{{c}}{{{disp}}}" for _, disp in MOE_MORE) + f" & {wo_disp}"
+    rule2 = r"\cmidrule(lr){3-4} \cmidrule(lr){5-6} \cmidrule(lr){7-7}"
+    head3 = ("Method & MoE-spec. & " + " & ".join(r"Wiki2 $\downarrow$ & Avg $\uparrow$" for _ in MOE_MORE)
+             + r" & Wiki2 $\downarrow$")
+    lines = [r"\begin{tabular}{lc" + "c" * 5 + "}", r"\toprule", head1 + r" \\", r"\cmidrule(lr){3-6} \cmidrule(lr){7-7}",
+             head2 + r" \\", rule2, head3 + r" \\", r"\midrule", row("FP16"), row("BF16"), r"\midrule",
              *(row(n) for n in compressed), r"\bottomrule", r"\end{tabular}"]
     return "moe_methods", "\n".join(lines)
 
