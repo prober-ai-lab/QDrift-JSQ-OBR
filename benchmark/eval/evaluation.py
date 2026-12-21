@@ -101,8 +101,10 @@ def zeroshot_eval(
     tokenizer,
     tasks: tuple[str, ...],
     batch_size: int,
+    raw: dict[str, dict[str, float]] | None = None,
 ) -> dict[str, float]:
-    """Run the FlatQuant/LM-Eval zero-shot task set."""
+    """Run the FlatQuant/LM-Eval zero-shot task set (``acc_norm`` where a task has it,
+    else ``acc``).  ``raw``, if given, receives every task's ``acc`` and ``acc_norm``."""
     try:
         import lm_eval
         from lm_eval.models.huggingface import HFLM
@@ -123,6 +125,12 @@ def zeroshot_eval(
         if value is None:
             raise ValueError(f"lm-eval task {task} has no accuracy metric")
         scores[task] = float(value) * 100.0
+        if raw is not None:
+            raw[task] = {
+                metric: float(entry[f"{metric},none"]) * 100.0
+                for metric in ("acc", "acc_norm")
+                if f"{metric},none" in entry
+            }
     scores["avg"] = sum(scores.values()) / len(scores)
     return scores
 

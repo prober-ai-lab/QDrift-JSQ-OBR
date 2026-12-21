@@ -34,6 +34,16 @@ models:
     revision: main
     local_path: modelzoo/qwen4-35b-a3b
     dtype: bfloat16
+  olmoe-1b-7b:
+    hf_id: allenai/OLMoE-1B-7B-0924
+    revision: main
+    local_path: modelzoo/olmoe-1b-7b
+    dtype: bfloat16
+  deepseek-moe-16b:
+    hf_id: deepseek-ai/deepseek-moe-16b-base
+    revision: main
+    local_path: modelzoo/deepseek-moe-16b
+    dtype: bfloat16
   mistral-7b:
     hf_id: mistralai/Mistral-7B-v0.3
     revision: main
