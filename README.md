@@ -196,8 +196,7 @@ INT4 sparse model.
 
 ## Reproducing the paper
 
-Everything the paper shows is generated from the result records. [`EXPPLAN.md`](EXPPLAN.md) lists
-every run the paper needs and the command for each.
+Everything the paper shows is generated from the result records.
 
 ```bash
 python visualize/tables/paper_tables.py    # tables/tex/*.tex · tables/pdf/*.pdf · tables/png/*.png
