@@ -664,8 +664,33 @@ def moe_more_results(runs) -> tuple[str, str]:
     common = [k for k in MOE_SPEC if all(k in done[m] for m, _ in MOE_MORE)]
     if not common or any(r is None for r in refs.values()):
         raise SystemExit("moe_more_results: no setting complete on both models yet")
-    sections = [(disp, refs[m], [done[m][k] for k in common]) for m, disp in MOE_MORE]
-    return "moe_more_results", _moe_table(sections)
+    # One row per setting; per model, WikiText-2 PPL and zero-shot average of OBR and QDrift.
+    metrics = ((r"Wiki2 $\downarrow$", lambda r: r["ppl"]["wikitext2"], 2, True),
+               (r"Zero-shot $\uparrow$", _zs_avg, 1, False))
+    cols = 2 * len(metrics)
+    head1 = " & " + " & ".join(rf"\multicolumn{{{cols}}}{{c}}{{{disp}}}" for _, disp in MOE_MORE)
+    rule1 = " ".join(rf"\cmidrule(lr){{{2 + i * cols}-{1 + (i + 1) * cols}}}" for i in range(len(MOE_MORE)))
+    head2 = " & " + " & ".join(rf"\multicolumn{{2}}{{c}}{{{label}}}" for _ in MOE_MORE for label, *_ in metrics)
+    rule2 = " ".join(rf"\cmidrule(lr){{{c}-{c + 1}}}" for c in range(2, 2 + len(MOE_MORE) * cols, 2))
+    head3 = "Setting & " + " & ".join(["OBR & QDrift"] * (len(MOE_MORE) * len(metrics)))
+    bf16 = "BF16 & " + " & ".join(rf"\multicolumn{{2}}{{c}}{{{get(refs[m]):.{d}f}}}"
+                                  for m, _ in MOE_MORE for _, get, d, _ in metrics)
+    rows = []
+    for bits, pattern in common:
+        label = f"{T.BITS_LABEL[bits]} " + ("4:8p" if pattern.startswith("4to8") else SPARSITY_DISP[pattern])
+        cells = []
+        for m, _ in MOE_MORE:
+            _, _, obr, qd = done[m][(bits, pattern)]
+            for _, get, d, lower in metrics:
+                o, q = round(get(obr), d), round(get(qd), d)
+                for value, other in ((o, q), (q, o)):
+                    text = f"{value:.{d}f}"
+                    cells.append(rf"$\mathbf{{{text}}}$" if (value < other if lower else value > other) else text)
+        rows.append(f"{label} & " + " & ".join(cells) + r" \\")
+    lines = [r"\begin{tabular}{l" + "c" * (len(MOE_MORE) * cols) + "}", r"\toprule", head1 + r" \\", rule1,
+             head2 + r" \\", rule2, head3 + r" \\", r"\midrule", bf16 + r" \\", r"\midrule", *rows,
+             r"\bottomrule", r"\end{tabular}"]
+    return "moe_more_results", "\n".join(lines)
 
 
 # --------------------------------------------------------------------------- #

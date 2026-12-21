@@ -1,31 +1,19 @@
-\begin{tabular}{lccccccc}
+\begin{tabular}{lcccccccc}
 \toprule
- & \multicolumn{4}{c}{W4A4KV4} & \multicolumn{2}{c}{W4A16} & \multicolumn{1}{c}{W2A16 g128} \\
-\cmidrule(lr){2-5} \cmidrule(lr){6-7} \cmidrule(lr){8-8}
-Method & 50\% & 60\% & 70\% & 4:8p & 50\% & 70\% & 50\% \\
+ & \multicolumn{4}{c}{OLMoE-1B-7B} & \multicolumn{4}{c}{DeepSeek-MoE-16B} \\
+\cmidrule(lr){2-5} \cmidrule(lr){6-9}
+ & \multicolumn{2}{c}{Wiki2 $\downarrow$} & \multicolumn{2}{c}{Zero-shot $\uparrow$} & \multicolumn{2}{c}{Wiki2 $\downarrow$} & \multicolumn{2}{c}{Zero-shot $\uparrow$} \\
+\cmidrule(lr){2-3} \cmidrule(lr){4-5} \cmidrule(lr){6-7} \cmidrule(lr){8-9}
+Setting & OBR & QDrift & OBR & QDrift & OBR & QDrift & OBR & QDrift \\
 \midrule
-\multicolumn{8}{c}{OLMoE-1B-7B} \\
+BF16 & \multicolumn{2}{c}{7.49} & \multicolumn{2}{c}{70.6} & \multicolumn{2}{c}{6.51} & \multicolumn{2}{c}{70.5} \\
 \midrule
-\multicolumn{8}{l}{\textit{WikiText-2 PPL $\downarrow$}} \\
-BF16 & \multicolumn{7}{c}{7.49} \\
-OBR & 10.65 & 14.57 & 34.38 & 23.34 & 9.61 & 30.07 & 13.70 \\
-QDrift & $\mathbf{10.57}$ & $\mathbf{13.67}$ & $\mathbf{25.81}$ & $\mathbf{19.57}$ & $\mathbf{9.57}$ & $\mathbf{22.94}$ & $\mathbf{13.03}$ \\
-\midrule
-\multicolumn{8}{l}{\textit{Zero-shot average (\%) $\uparrow$}} \\
-BF16 & \multicolumn{7}{c}{70.6} \\
-OBR & $\mathbf{61.5}$ & 52.1 & 37.2 & 41.3 & $\mathbf{65.2}$ & 39.7 & 56.2 \\
-QDrift & 61.2 & $\mathbf{53.9}$ & $\mathbf{39.9}$ & $\mathbf{44.0}$ & 64.6 & $\mathbf{42.3}$ & 56.2 \\
-\midrule
-\multicolumn{8}{c}{DeepSeek-MoE-16B} \\
-\midrule
-\multicolumn{8}{l}{\textit{WikiText-2 PPL $\downarrow$}} \\
-BF16 & \multicolumn{7}{c}{6.51} \\
-OBR & 8.54 & 11.45 & 23.44 & 18.30 & 7.62 & 19.71 & 10.39 \\
-QDrift & $\mathbf{8.20}$ & $\mathbf{9.87}$ & $\mathbf{16.17}$ & $\mathbf{13.12}$ & $\mathbf{7.45}$ & $\mathbf{14.24}$ & $\mathbf{9.31}$ \\
-\midrule
-\multicolumn{8}{l}{\textit{Zero-shot average (\%) $\uparrow$}} \\
-BF16 & \multicolumn{7}{c}{70.5} \\
-OBR & 60.6 & 52.8 & 36.7 & 40.5 & 64.8 & 39.9 & 55.3 \\
-QDrift & $\mathbf{62.7}$ & $\mathbf{57.1}$ & $\mathbf{44.6}$ & $\mathbf{48.2}$ & $\mathbf{66.2}$ & $\mathbf{48.0}$ & $\mathbf{57.7}$ \\
+W4A4KV4 50\% & 10.65 & $\mathbf{10.57}$ & $\mathbf{61.5}$ & 61.2 & 8.54 & $\mathbf{8.20}$ & 60.6 & $\mathbf{62.7}$ \\
+W4A4KV4 60\% & 14.57 & $\mathbf{13.67}$ & 52.1 & $\mathbf{53.9}$ & 11.45 & $\mathbf{9.87}$ & 52.8 & $\mathbf{57.1}$ \\
+W4A4KV4 70\% & 34.38 & $\mathbf{25.81}$ & 37.2 & $\mathbf{39.9}$ & 23.44 & $\mathbf{16.17}$ & 36.7 & $\mathbf{44.6}$ \\
+W4A4KV4 4:8p & 23.34 & $\mathbf{19.57}$ & 41.3 & $\mathbf{44.0}$ & 18.30 & $\mathbf{13.12}$ & 40.5 & $\mathbf{48.2}$ \\
+W4A16 50\% & 9.61 & $\mathbf{9.57}$ & $\mathbf{65.2}$ & 64.6 & 7.62 & $\mathbf{7.45}$ & 64.8 & $\mathbf{66.2}$ \\
+W4A16 70\% & 30.07 & $\mathbf{22.94}$ & 39.7 & $\mathbf{42.3}$ & 19.71 & $\mathbf{14.24}$ & 39.9 & $\mathbf{48.0}$ \\
+W2A16 g128 50\% & 13.70 & $\mathbf{13.03}$ & 56.2 & 56.2 & 10.39 & $\mathbf{9.31}$ & 55.3 & $\mathbf{57.7}$ \\
 \bottomrule
 \end{tabular}
