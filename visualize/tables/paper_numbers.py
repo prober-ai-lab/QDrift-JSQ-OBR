@@ -73,7 +73,6 @@ Keys are ``/``-separated; ``<m>`` is a model id (``llama2-7b``, ``llama3.1-8b``,
     moe/rho-{own-held,own-fit,down-held,shared-held,attn-held}  held-out / fitting drift-term ratio at alpha 1/2
     moex/<m>/{done,ppl-wins,c4-wins,zs-wins}          OLMoE-1B-7B / DeepSeek-MoE-16B (m = olmoe, deepseek): settings, QDrift wins
     moex/<m>/{experts,topk,tokens}                    routed experts, experts per token, mean calibration tokens per expert
-    moex/<m>/eaq/{qd-wt,qd-avg,eaq-wt,eaq-avg,avg-gap}  W4A4 against EAQuant (its five tasks); gap = EAQuant - QDrift
     <m>/<s>/c4/{obr,obr-mix,qd}, <m>/fp16/c4          C4 validation PPL (GPTQ protocol), main rows + FP16
     c4/{qd-wins,settings}                             main rows where QDrift has the lowest C4 PPL of the three
     fam/<m>/<s>/{obr,obr-mix,qd}/{wt,c4,zs}           Mistral-7B / Qwen3-8B rows; fam/<m>/fp16/{wt,c4}
@@ -726,7 +725,7 @@ MOEX_CALIB_TOKENS = 256 * 512  # QDrift's mixed calibration
 
 def moex_numbers(n: Numbers, runs) -> None:
     """OLMoE-1B-7B and DeepSeek-MoE-16B (MoE appendix): QDrift-vs-OBR counts over the
-    settings fully evaluated for both, and the W4A4 comparison with EAQuant's reported rows."""
+    settings fully evaluated for both."""
     for key, (model, experts, topk) in MOEX.items():
         pairs = P.moe_pairs(runs, model)
         n[f"moex/{key}/done"] = str(len(pairs))
@@ -736,16 +735,7 @@ def moex_numbers(n: Numbers, runs) -> None:
         n[f"moex/{key}/experts"] = str(experts)
         n[f"moex/{key}/topk"] = str(topk)
         n[f"moex/{key}/tokens"] = f"{MOEX_CALIB_TOKENS * topk // experts:,}".replace(",", "{,}")
-        _, qd = T.head_pair(runs, model, *P.EAQ_SETTING)
-        values = P._eaq_values(qd) if qd else None
-        if values is None:
-            continue
-        eaq = P.EAQ_REPORTED[model]["EAQuant"]
-        n[f"moex/{key}/eaq/qd-wt"] = f"{values[0]:.2f}"
-        n[f"moex/{key}/eaq/qd-avg"] = f"{values[-1]:.2f}"
-        n[f"moex/{key}/eaq/eaq-wt"] = f"{eaq[0]:.2f}"
-        n[f"moex/{key}/eaq/eaq-avg"] = f"{eaq[-1]:.2f}"
-        n[f"moex/{key}/eaq/avg-gap"] = f"{eaq[-1] - round(values[-1], 2):.2f}"
+
 
 # --------------------------------------------------------------------------- #
 # Generalization: C4, other dense families, FP4 formats, alpha specificity

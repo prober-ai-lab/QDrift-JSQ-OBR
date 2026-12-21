@@ -19,7 +19,7 @@ Name -> paper table:
     main_results · grid_vs_prec · seed_robustness · alpha_sweep · mask_selection
     · gemm_efficiency · deploy_efficiency · compression_time · asymmetric_overfit
     · localization · zeroshot · zeroshot_full · mask_sources
-    · quant_backends_s70 · calibration_ablation · moe_results · moe_more_results · moe_eaquant
+    · quant_backends_s70 · calibration_ablation · moe_results · moe_more_results
 
 Every comparison against OBR in the main tables pairs OBR on its own WikiText-2 protocol
 (``T.OBR_CALIB``) with QDrift on MGAA's mixed set (``T.QD_CALIB``); the objective
@@ -583,7 +583,7 @@ def moe_pairs(runs, model: str = MOE_MODEL) -> list[tuple[str, str, dict, dict]]
 
 def _zs_avg(record: dict) -> float:
     """Zero-shot average over the main tasks only (the OLMoE and DeepSeek-MoE runs also
-    score BoolQ, for the EAQuant table; it stays out of this average)."""
+    score BoolQ; it stays out of this average)."""
     scores = record["zeroshot"]
     keys = [key for key, _ in ZEROSHOT_TASKS if key != "avg"]
     return sum(float(scores[key]) for key in keys) / len(keys)
@@ -652,7 +652,7 @@ def moe_results(runs) -> tuple[str, str]:
     return "moe_results", _moe_table([(None, ref, pairs)])
 
 
-# The further MoE models (EAQuant's, arXiv 2506.13329): data only, Qwen4 carries the figures.
+# The further MoE models: data only, Qwen4 carries the figures.
 MOE_MORE = (("olmoe-1b-7b", "OLMoE-1B-7B"), ("deepseek-moe-16b", "DeepSeek-MoE-16B"))
 
 
@@ -666,67 +666,6 @@ def moe_more_results(runs) -> tuple[str, str]:
         raise SystemExit("moe_more_results: no setting complete on both models yet")
     sections = [(disp, refs[m], [done[m][k] for k in common]) for m, disp in MOE_MORE]
     return "moe_more_results", _moe_table(sections)
-
-
-# EAQuant's W4A4 rows (arXiv 2506.13329v3, Table 1: per-channel weights, per-token
-# activations, no KV-cache quantization): WikiText-2 PPL, then ARC-C, ARC-E, BoolQ, PIQA,
-# WinoGrande and their average.  ``EAQ_METRIC``: the lm-eval metric that reproduces their
-# FP16 row (``acc_norm`` for ARC-C and PIQA, ``acc`` for the rest).
-EAQ_TASKS = (("arc_challenge", "ARC-C", "acc_norm"), ("arc_easy", "ARC-E", "acc"), ("boolq", "BoolQ", "acc"),
-             ("piqa", "PIQA", "acc_norm"), ("winogrande", "WG", "acc"))
-EAQ_REPORTED = {
-    "olmoe-1b-7b": {
-        "FP16": (7.49, 48.46, 78.45, 74.56, 80.69, 69.22, 70.28),
-        "DuQuant": (8.64, 46.25, 74.83, 71.28, 77.53, 63.54, 66.69),
-        "EAQuant": (8.52, 47.35, 76.14, 72.29, 78.84, 65.67, 68.06),
-    },
-    "deepseek-moe-16b": {
-        "FP16": (6.51, 47.70, 75.88, 72.81, 80.41, 70.40, 69.44),
-        "DuQuant": (7.10, 43.52, 72.43, 70.80, 76.93, 65.67, 65.87),
-        "EAQuant": (7.06, 44.03, 72.90, 71.35, 78.89, 67.96, 67.02),
-    },
-}
-EAQ_SETTING = ("W4A4", "s0")
-
-
-def _eaq_values(record: dict) -> tuple[float, ...] | None:
-    """WikiText-2 PPL and the five EAQuant tasks (their metrics) of a record, or ``None``."""
-    metrics = record.get("zeroshot_metrics") or {}
-    if not (record.get("ppl") or {}).get("wikitext2") or any(t not in metrics for t, _, _ in EAQ_TASKS):
-        return None
-    tasks = [metrics[t][m] for t, _, m in EAQ_TASKS]
-    return (record["ppl"]["wikitext2"], *tasks, sum(tasks) / len(tasks))
-
-
-def moe_eaquant(runs) -> tuple[str, str]:
-    """OLMoE-1B-7B and DeepSeek-MoE-16B at W4A4 without pruning: OBR and QDrift on our
-    protocol next to the rows EAQuant reports (marked), with our BF16 row under theirs.
-    Bold: the best compressed value of each column and model."""
-    header = "Method & Wiki2 $\\downarrow$ & " + " & ".join(d for _, d, _ in EAQ_TASKS) + " & Avg $\\uparrow$"
-    blocks = []
-    for model, disp in MOE_MORE:
-        ref = moe_reference(model)
-        obr, qd = T.head_pair(runs, model, *EAQ_SETTING)
-        ours = {name: _eaq_values(r) if r else None for name, r in (("OBR", obr), ("QDrift", qd))}
-        if ref is None or _eaq_values(ref) is None or None in ours.values():
-            raise SystemExit(f"moe_eaquant: {model} incomplete")
-        rep = EAQ_REPORTED[model]
-        rows = {"FP16$^\\dagger$": rep["FP16"], "BF16 (ours)": _eaq_values(ref),
-                "DuQuant$^\\dagger$": rep["DuQuant"], "EAQuant$^\\dagger$": rep["EAQuant"], **ours}
-        compressed = ("DuQuant$^\\dagger$", "EAQuant$^\\dagger$", "OBR", "QDrift")
-        best = []
-        for c in range(7):
-            vals = [round(rows[n][c], 2) for n in compressed]
-            best.append(min(vals) if c == 0 else max(vals))
-        lines = [rf"\multicolumn{{8}}{{l}}{{\textit{{{disp}}}}}"]
-        for name, vals in rows.items():
-            cells = []
-            for c, v in enumerate(vals):
-                text = f"{v:.2f}"
-                cells.append(rf"$\mathbf{{{text}}}$" if name in compressed and round(v, 2) == best[c] else text)
-            lines.append(f"{name} & " + " & ".join(cells))
-        blocks.append(lines)
-    return "moe_eaquant", _render("l" + "c" * 7, header, blocks)
 
 
 # --------------------------------------------------------------------------- #
@@ -981,7 +920,6 @@ BUILDERS = {
     "calibration_ablation": calibration_ablation,
     "moe_results": moe_results,
     "moe_more_results": moe_more_results,
-    "moe_eaquant": moe_eaquant,
     "other_families": other_families,
     "fp4_results": fp4_results,
     "alpha_specificity": alpha_specificity,
