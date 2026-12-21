@@ -62,6 +62,7 @@ BITS_LABEL = {"W4A4": "W4A4KV4", "W4A16": "W4A16", "W2A16": "W2A16 g128",
 _STANDALONE = r"""\documentclass[border=6pt]{standalone}
 \usepackage{booktabs}
 \usepackage{amsmath}
+\usepackage{amssymb}
 \usepackage[T1]{fontenc}
 \begin{document}
 %s
