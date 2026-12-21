@@ -19,7 +19,7 @@ Name -> paper table:
     main_results · grid_vs_prec · seed_robustness · alpha_sweep · mask_selection
     · gemm_efficiency · deploy_efficiency · compression_time · asymmetric_overfit
     · localization · zeroshot · zeroshot_full · mask_sources
-    · quant_backends_s70 · calibration_ablation · moe_results · moe_more_results
+    · quant_backends_s70 · calibration_ablation · moe_results · moe_more_results · moe_methods
 
 Every comparison against OBR in the main tables pairs OBR on its own WikiText-2 protocol
 (``T.OBR_CALIB``) with QDrift on MGAA's mixed set (``T.QD_CALIB``); the objective
@@ -408,14 +408,13 @@ def asymmetric_overfit(runs) -> tuple[str, str]:
         obr, pure = tags.get("seq"), tags.get("qdrift")
         if not blocks or blocks[-1][0].split(" & ")[0] != MODEL_DISP[model]:
             blocks.append([])
-        delta = T.PENDING if obr is None or pure is None else f"${T.delta_vs_obr(pure, obr):+.1f}\\%$"
         blocks[-1].append(" & ".join([
             MODEL_DISP[model], T.BITS_LABEL[bits] + _nm_label(pattern, " pairwise", " mixed"),
             "4:8" if pattern.startswith("4to8") else SPARSITY_DISP[pattern],
-            T.ppl_cell(obr), T.ppl_cell(pure), delta,
+            T.ppl_cell(obr), T.ppl_cell(pure),
         ]))
-    header = r"Model & Setting & Sparsity & OBR & Asymmetric ($\alpha{=}1$) & vs OBR"
-    return "asymmetric_overfit", _render("lllccc", header, blocks)
+    header = r"Model & Setting & Sparsity & OBR & Asymmetric ($\alpha{=}1$)"
+    return "asymmetric_overfit", _render("lllcc", header, blocks)
 
 
 LOCALIZATION_BASE = f"llama2-7b_obr_w4a4_s70_c{MIX}"
@@ -443,17 +442,9 @@ def localization(_runs) -> tuple[str, str]:
     """Table 2 -- the pure asymmetric target (alpha = 1) on a subset of layers only,
     OBR elsewhere (7B W4A4KV4 s70, mixed set)."""
     records = localization_records()
-    obr = records["none (OBR)"]
-    rows = []
-    for label, _ in LOCALIZATION_ROWS:
-        record = records[label]
-        if record is None or obr is None:
-            delta = T.PENDING
-        else:
-            delta = "--" if record is obr else f"${T.delta_vs_obr(record, obr):+.1f}\\%$"
-        rows.append(" & ".join([label, T.ppl_cell(record), delta]))
-    header = r"Layers with asymmetric target & WikiText-2 test (val) & vs OBR"
-    return "localization", _render("lcc", header, [rows])
+    rows = [" & ".join([label, T.ppl_cell(records[label])]) for label, _ in LOCALIZATION_ROWS]
+    header = r"Layers with asymmetric target & WikiText-2 test (val)"
+    return "localization", _render("lc", header, [rows])
 
 
 # --------------------------------------------------------------------------- #
@@ -693,6 +684,74 @@ def moe_more_results(runs) -> tuple[str, str]:
     return "moe_more_results", "\n".join(lines)
 
 
+# Published W4A4 rows on the same two models (EAQuant, arXiv 2506.13329v3, Table 1; DuQuant as
+# run by EAQuant): WikiText-2 PPL, ARC-C, ARC-E, BoolQ, PIQA, WinoGrande, average.  Both quantize
+# the KV cache with the activations, so our rows are the W4A4KV4 re-evaluation (results/kv4).
+# ``EAQ_TASKS``: the lm-eval metric that reproduces their FP16 row.  None of the methods trains
+# parameters; ``MOE_SPECIFIC`` marks the ones with components designed for MoE (EAQuant: expert-
+# aware smoothing, router calibration on a routing-KL score, expert-balanced calibration data).
+EAQ_TASKS = (("arc_challenge", "ARC-C", "acc_norm"), ("arc_easy", "ARC-E", "acc"), ("boolq", "BoolQ", "acc"),
+             ("piqa", "PIQA", "acc_norm"), ("winogrande", "WG", "acc"))
+EAQ_REPORTED = {
+    "olmoe-1b-7b": {
+        "FP16": (7.49, 48.46, 78.45, 74.56, 80.69, 69.22, 70.28),
+        "DuQuant": (8.64, 46.25, 74.83, 71.28, 77.53, 63.54, 66.69),
+        "EAQuant": (8.52, 47.35, 76.14, 72.29, 78.84, 65.67, 68.06),
+    },
+    "deepseek-moe-16b": {
+        "FP16": (6.51, 47.70, 75.88, 72.81, 80.41, 70.40, 69.44),
+        "DuQuant": (7.10, 43.52, 72.43, 70.80, 76.93, 65.67, 65.87),
+        "EAQuant": (7.06, 44.03, 72.90, 71.35, 78.89, 67.96, 67.02),
+    },
+}
+MOE_SPECIFIC = {"DuQuant": False, "EAQuant": True, "OBR": False, "QDrift": False}
+KV4_RESULTS = T.RESULTS / "kv4"
+
+
+def _eaq_values(record: dict) -> tuple[float, ...] | None:
+    """WikiText-2 PPL and the five tasks of EAQuant's table (their metrics), or ``None``."""
+    metrics = record.get("zeroshot_metrics") or {}
+    if not (record.get("ppl") or {}).get("wikitext2") or any(t not in metrics for t, _, _ in EAQ_TASKS):
+        return None
+    tasks = [metrics[t][m] for t, _, m in EAQ_TASKS]
+    return (record["ppl"]["wikitext2"], *tasks, sum(tasks) / len(tasks))
+
+
+def moe_methods(runs) -> tuple[str, str]:
+    """OLMoE-1B-7B and DeepSeek-MoE-16B at W4A4KV4 without pruning: OBR and QDrift next to
+    the published DuQuant and EAQuant rows (marked), our BF16 row under their FP16 row.
+    Bold: the best compressed value of each column and model."""
+    kv4 = T.load_runs(KV4_RESULTS)
+    header = ("Method & MoE-spec. & Wiki2 $\\downarrow$ & " + " & ".join(d for _, d, _ in EAQ_TASKS)
+              + " & Avg $\\uparrow$")
+    blocks = []
+    for model, disp in MOE_MORE:
+        ref = moe_reference(model)
+        obr, qd = T.head_pair(kv4, model, "W4A4", "s0")
+        ours = {name: _eaq_values(r) if r else None for name, r in (("OBR", obr), ("QDrift", qd))}
+        if ref is None or _eaq_values(ref) is None or None in ours.values():
+            raise SystemExit(f"moe_methods: {model} incomplete")
+        rep = EAQ_REPORTED[model]
+        rows = {"FP16$^\\dagger$": ("", rep["FP16"]), "BF16 (ours)": ("", _eaq_values(ref))}
+        for name, values in (("DuQuant", rep["DuQuant"]), ("EAQuant", rep["EAQuant"]),
+                             ("OBR", ours["OBR"]), ("QDrift", ours["QDrift"])):
+            label = name + ("$^\\dagger$" if name in rep else "")
+            rows[label] = (r"\checkmark" if MOE_SPECIFIC[name] else "--", values)
+        compressed = [k for k in rows if not k.startswith(("FP16", "BF16"))]
+        best = []
+        for c in range(7):
+            vals = [round(rows[k][1][c], 2) for k in compressed]
+            best.append(min(vals) if c == 0 else max(vals))
+        lines = [rf"\multicolumn{{9}}{{l}}{{\textit{{{disp}}}}}"]
+        for name, (mark, vals) in rows.items():
+            cells = [f"{v:.2f}" for v in vals]
+            if name in compressed:
+                cells = [rf"$\mathbf{{{t}}}$" if round(v, 2) == best[c] else t for c, (v, t) in enumerate(zip(vals, cells))]
+            lines.append(f"{name} & {mark} & " + " & ".join(cells))
+        blocks.append(lines)
+    return "moe_methods", _render("lc" + "c" * 7, header, blocks)
+
+
 # --------------------------------------------------------------------------- #
 # Tables A and B -- mask sources and quantization backends (LLaMA-2-7B, seed 42)
 # --------------------------------------------------------------------------- #
@@ -738,17 +797,16 @@ def mask_sources(_runs) -> tuple[str, str]:
         for i, (source, label) in enumerate(MASK_SOURCES):
             rec = mask_source_records(bits, pattern, source)
             obr, qd = rec["obr"], rec["qd"]
-            cells, delta = [_test(obr), _test(qd)], T.PENDING
+            cells = [_test(obr), _test(qd)]
             if obr is None or qd is None:
                 print(f"  pending mask-source row {bits} {pattern} {source}")
             else:
                 win = int(qd["ppl"]["wikitext2"] <= obr["ppl"]["wikitext2"])
                 cells[win] = _bold_if(cells[win], True)
-                delta = f"${T.delta_vs_obr(qd, obr):+.1f}\\%$"
             rows.append(" & ".join([_setting_label(bits, pattern) if i == 0 else "",
-                                    label, *cells, delta]))
+                                    label, *cells]))
         blocks.append(rows)
-    return "mask_sources", _render("llccc", r"Setting & Mask & OBR & QDrift & vs OBR", blocks)
+    return "mask_sources", _render("llcc", r"Setting & Mask & OBR & QDrift", blocks)
 
 
 def _quant_backends(pattern: str) -> tuple[str, str]:
@@ -945,6 +1003,7 @@ BUILDERS = {
     "calibration_ablation": calibration_ablation,
     "moe_results": moe_results,
     "moe_more_results": moe_more_results,
+    "moe_methods": moe_methods,
     "other_families": other_families,
     "fp4_results": fp4_results,
     "alpha_specificity": alpha_specificity,
